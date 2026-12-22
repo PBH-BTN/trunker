@@ -7,8 +7,8 @@ on:
     branches: [ "miao"]
     tags:
       - 'v*'
-  pull_request:
-    branches: [ "miao"]
+#  pull_request:
+#    branches: [ "miao"]
 
 jobs:
   build:
