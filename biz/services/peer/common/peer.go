@@ -20,11 +20,14 @@ type Peer struct {
 	UserAgent  string
 	Port       int
 	Left       uint64
+	LeftPresent bool `json:"-"`
 	Uploaded   uint64      `json:"uploaded"`
 	Downloaded uint64      `json:"downloaded"`
 	Conn       *model.Conn `json:"-"`
 	Type       model.PeerType
 	Event      PeerEvent
+	seeder     bool
+	Sequence   uint64 `json:"-"`
 	Source     model.Source
 }
 
@@ -92,6 +95,7 @@ const (
 	PeerEvent_Started
 	PeerEvent_Stopped
 	PeerEvent_Completed
+	PeerEvent_Paused
 )
 
 func ParsePeerEvent(s string) PeerEvent {
@@ -102,9 +106,47 @@ func ParsePeerEvent(s string) PeerEvent {
 		return PeerEvent_Stopped
 	case "completed":
 		return PeerEvent_Completed
+	case "paused":
+		return PeerEvent_Paused
 	default:
 		return PeerEvent_Unknown
 	}
+}
+
+func (p *Peer) IsSeeder() bool {
+	if p == nil || p.Event == PeerEvent_Stopped {
+		return false
+	}
+	return p.Left == 0 || p.Event == PeerEvent_Completed || p.seeder
+}
+
+// PreserveSeederStatus retains completion when a paused or omitted-left announce cannot replace it.
+func (p *Peer) PreserveSeederStatus(previous *Peer) {
+	if p.Event == PeerEvent_Unknown && !p.LeftPresent {
+		p.Event = previous.Event
+	}
+	if previous.IsSeeder() && (p.Event == PeerEvent_Paused || !p.LeftPresent) {
+		p.seeder = true
+	}
+	if !p.LeftPresent {
+		p.Left = previous.Left
+		p.LeftPresent = previous.LeftPresent
+	}
+}
+
+// SetSeederStatusFrom copies the effective completion state from an announce.
+func (p *Peer) SetSeederStatusFrom(announced *Peer) {
+	p.seeder = announced.IsSeeder()
+}
+
+// SetSeederStatus restores a persisted effective completion state.
+func (p *Peer) SetSeederStatus(seeder bool) {
+	p.seeder = seeder
+}
+
+// CanReceiveOffersFrom reports whether receiver may receive offers from sender.
+func CanReceiveOffersFrom(sender, receiver *Peer) bool {
+	return sender != nil && receiver != nil && (!sender.IsSeeder() || !receiver.IsSeeder())
 }
 
 func (e PeerEvent) String() string {
@@ -115,6 +157,8 @@ func (e PeerEvent) String() string {
 		return "stopped"
 	case PeerEvent_Completed:
 		return "completed"
+	case PeerEvent_Paused:
+		return "paused"
 	default:
 		return "unknown"
 	}

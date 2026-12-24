@@ -23,6 +23,8 @@ func CommonToDB(infoHash string, peer *common.Peer) *entity.Peers {
 		Port:       peer.Port,
 		Type:       peer.Type,
 		Left:       peer.Left,
+		LeftPresent: peer.LeftPresent,
+		Seeder:      peer.IsSeeder(),
 		Uploaded:   peer.Uploaded,
 		Downloaded: peer.Downloaded,
 		LastSeen:   peer.LastSeen,
@@ -36,7 +38,7 @@ func CommonToDB(infoHash string, peer *common.Peer) *entity.Peers {
 
 func DBToCommon(peer *entity.Peers) *common.Peer {
 	peerId, _ := hex.DecodeString(peer.PeerID)
-	return &common.Peer{
+	result := &common.Peer{
 		ID:         conv.UnsafeBytesToString(peerId),
 		IP:         peer.Ip,
 		IPv4:       peer.Ipv4,
@@ -45,6 +47,7 @@ func DBToCommon(peer *entity.Peers) *common.Peer {
 		Port:       peer.Port,
 		Type:       peer.Type,
 		Left:       peer.Left,
+		LeftPresent: true,
 		Source:     peer.Source,
 		Uploaded:   peer.Uploaded,
 		Downloaded: peer.Downloaded,
@@ -53,4 +56,6 @@ func DBToCommon(peer *entity.Peers) *common.Peer {
 		Offers:     peer.Offers,
 		Event:      common.PeerEvent(peer.Event),
 	}
+	result.SetSeederStatus(peer.Seeder)
+	return result
 }

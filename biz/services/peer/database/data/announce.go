@@ -34,21 +34,22 @@ func (r *PeerRepository) PickPeers(ctx context.Context, currentPeerID string, in
 }
 
 func (r *PeerRepository) SavePeer(ctx context.Context, peer *entity.Peers) error {
+	columns := []string{
+		`ip`, `ipv4`, `ipv6`, `client_ip`, `port`, `uploaded`,
+		`downloaded`, `last_seen`, `user_agent`, `offers`, `updated_at`,
+		// A non-stopped refresh without an event must clear a previous Stopped event.
+		"`event`",
+	}
+	if peer.LeftPresent {
+		columns = append(columns, "`left`")
+	}
+	// Persist effective completion separately from the latest event. An omitted
+	// left/event preserves the existing value; explicit progress replaces it.
+	if peer.Event == int8(common.PeerEvent_Completed) || (peer.LeftPresent && peer.Left == 0) ||
+		(peer.LeftPresent && peer.Event != int8(common.PeerEvent_Paused)) {
+		columns = append(columns, "`seeder`")
+	}
 	return r.db.WithContext(ctx).Clauses(clause.OnConflict{
-		DoUpdates: clause.AssignmentColumns([]string{
-			`ip`,
-			`ipv4`,
-			`ipv6`,
-			`client_ip`,
-			`port`,
-			"`left`",
-			`uploaded`,
-			`downloaded`,
-			`last_seen`,
-			`user_agent`,
-			`event`,
-			`offers`,
-			`updated_at`,
-		}),
+		DoUpdates: clause.AssignmentColumns(columns),
 	}).Save(peer).Error
 }

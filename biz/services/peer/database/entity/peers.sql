@@ -10,6 +10,7 @@ CREATE TABLE `peers` (
   `client_ip` varbinary(16) NOT NULL COMMENT 'The ip from the heep client',
   `port` int(11) NOT NULL,
   `left` bigint(20) unsigned DEFAULT NULL COMMENT 'Left size of the peer',
+  `seeder` boolean NOT NULL DEFAULT false COMMENT 'Effective completion state',
   `uploaded` bigint(20) unsigned DEFAULT NULL COMMENT 'Uploaded size',
   `downloaded` bigint(20) unsigned DEFAULT NULL COMMENT 'Downloaded size',
   `last_seen` timestamp NOT NULL COMMENT 'Last seen of this peer',

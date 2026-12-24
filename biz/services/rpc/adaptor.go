@@ -23,7 +23,7 @@ func announceRequestIDLToCommon(req *trunker.AnnounceRequest) *model.AnnounceReq
 			ClientIP:   req.ClientIp,
 			Uploaded:   req.Uploaded,
 			Downloaded: req.Downloaded,
-			Left:       req.Left,
+			Left:       gcond.If(req.Left >= 0, model.Int64Ptr(req.Left), nil),
 			NumWant:    int(req.NumWant),
 			Type:       model.PeerType(req.Type),
 			Compact:    int8(gcond.If(req.Compact, 1, 0)),

@@ -13,14 +13,6 @@ jobs:
       - uses: actions/setup-go@v6
         with:
           go-version: 'stable'
-      - uses: actions/cache@v5
-        with:
-          path: |
-            ~/.cache/go-build
-            ~/go/pkg/mod
-          key: ${{ runner.os }}-go-${{ hashFiles('**/go.sum') }}
-          restore-keys: |
-            ${{ runner.os }}-go-
       - run: |
           make install_tool && make update_idl
           sudo apt-get update && sudo apt-get install -y clang llvm libbpf-dev

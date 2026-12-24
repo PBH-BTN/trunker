@@ -23,7 +23,7 @@ func announceRequestCommonToIDL(req *model.AnnounceRequest) *trunker.AnnounceReq
 		ClientIp:   req.ClientIP,
 		Uploaded:   req.Uploaded,
 		Downloaded: req.Downloaded,
-		Left:       req.Left,
+		Left:       req.LeftOr(-1),
 		NumWant:    int64(req.NumWant),
 		Type:       trunker.PeerType(req.Type),
 		Compact:    req.Compact == 1,
@@ -45,7 +45,7 @@ func PeerIDLToCommon(p *trunker.Peer) *common.Peer {
 	if p == nil {
 		return nil
 	}
-	return &common.Peer{
+	result := &common.Peer{
 		IP:       p.Ip,
 		IPv4:     p.Ipv4,
 		IPv6:     p.Ipv6,
@@ -70,6 +70,8 @@ func PeerIDLToCommon(p *trunker.Peer) *common.Peer {
 		Event:      common.PeerEvent(p.Event),
 		Source:     model.Source(p.Source),
 	}
+	result.SetSeederStatus(p.Seeder)
+	return result
 }
 
 func PeerCommonToIDL(p *common.Peer) *trunker.Peer {
@@ -100,5 +102,6 @@ func PeerCommonToIDL(p *common.Peer) *trunker.Peer {
 		Type:       trunker.PeerType(p.Type),
 		Event:      trunker.PeerEvent(p.Event),
 		Source:     trunker.Source(p.Source),
+		Seeder:     p.IsSeeder(),
 	}
 }
