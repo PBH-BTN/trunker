@@ -4,6 +4,7 @@ enum PeerEvent{
     started = 1,
     stopped = 2,
     completed = 3,
+    paused = 4,
 }
 
 enum PeerType {
@@ -43,6 +44,7 @@ struct Peer{
     13: required PeerType type
     14: required PeerEvent event
     15: required Source source
+    16: bool seeder
 }
 
 struct Store{

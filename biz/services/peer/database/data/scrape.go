@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/PBH-BTN/trunker/biz/config"
+	"github.com/PBH-BTN/trunker/biz/services/peer/common"
 	"github.com/PBH-BTN/trunker/biz/services/peer/database/entity"
 )
 
@@ -20,7 +21,7 @@ func (r *PeerRepository) GetDownloadedCount(ctx context.Context, infoHash string
 func (r *PeerRepository) GetCompleteCount(ctx context.Context, infoHash string) (int64, error) {
 	var count int64
 	validTime := time.Now().Add(time.Duration(-1*config.AppConfig.Tracker.TTL) * time.Second)
-	err := r.db.WithContext(ctx).Model(&entity.Peers{}).Where("info_hash = ? AND last_seen > ? AND `left` = ?", infoHash, validTime, 0).Count(&count).Error
+	err := r.db.WithContext(ctx).Model(&entity.Peers{}).Where("info_hash = ? AND last_seen > ? AND (seeder = ? OR `left` = ?) AND event <> ?", infoHash, validTime, true, 0, common.PeerEvent_Stopped).Count(&count).Error
 	if err != nil {
 		return 0, err
 	}
@@ -30,7 +31,7 @@ func (r *PeerRepository) GetCompleteCount(ctx context.Context, infoHash string) 
 func (r *PeerRepository) GetSeederCount(ctx context.Context, infoHash string) (int64, error) {
 	var count int64
 	validTime := time.Now().Add(time.Duration(-1*config.AppConfig.Tracker.TTL) * time.Second)
-	err := r.db.WithContext(ctx).Model(&entity.Peers{}).Where("info_hash = ? AND last_seen > ? AND `left` = ? AND event <> ?", infoHash, validTime, 0, 2).Count(&count).Error
+	err := r.db.WithContext(ctx).Model(&entity.Peers{}).Where("info_hash = ? AND last_seen > ? AND (seeder = ? OR `left` = ?) AND event <> ?", infoHash, validTime, true, 0, 2).Count(&count).Error
 	if err != nil {
 		return 0, err
 	}
@@ -40,7 +41,7 @@ func (r *PeerRepository) GetSeederCount(ctx context.Context, infoHash string) (i
 func (r *PeerRepository) GetInCompleteCount(ctx context.Context, infoHash string) (int64, error) {
 	var count int64
 	validTime := time.Now().Add(time.Duration(-1*config.AppConfig.Tracker.TTL) * time.Second)
-	err := r.db.WithContext(ctx).Model(&entity.Peers{}).Where("info_hash = ? AND last_seen > ? AND `left` > 0 ", infoHash, validTime).Count(&count).Error
+	err := r.db.WithContext(ctx).Model(&entity.Peers{}).Where("info_hash = ? AND last_seen > ? AND seeder = ? AND `left` > 0 AND event <> ?", infoHash, validTime, false, common.PeerEvent_Stopped).Count(&count).Error
 	if err != nil {
 		return 0, err
 	}

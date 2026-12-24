@@ -21,6 +21,8 @@ type Peers struct {
 	ID         uint64                            `json:"id" gorm:"primaryKey"` // id
 	Port       int                               `json:"port" `                // -
 	Left       uint64                            `json:"left" `                // Left size of the peer
+	LeftPresent bool                              `gorm:"-" json:"-"`
+	Seeder      bool                              `json:"seeder" gorm:"not null;default:false"`
 	Uploaded   uint64                            `json:"uploaded" `            // Uploaded size
 	Downloaded uint64                            `json:"downloaded" `          // Downloaded size
 	Type       model.PeerType                    `json:"type"`                 // peer type, 0 - bittorrent， 1- webtorrent

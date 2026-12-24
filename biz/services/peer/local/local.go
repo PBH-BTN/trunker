@@ -104,7 +104,8 @@ func (m *Manager) HandleAnnouncePeer(ctx context.Context, req *model.AnnounceReq
 		IPv6:       net.ParseIP(req.IPv6),
 		ClientIP:   req.ClientIP,
 		Uploaded:   gcond.If(req.Uploaded >= 0, uint64(req.Uploaded), 0),
-		Left:       gcond.If(req.Left >= 0, uint64(req.Left), math.MaxUint64),
+		Left:       gcond.If(req.LeftOr(-1) >= 0, uint64(req.LeftOr(-1)), math.MaxUint64),
+		LeftPresent: req.LeftOr(-1) >= 0,
 		Port:       req.Port,
 		Type:       req.Type,
 		Downloaded: gcond.If(req.Downloaded >= 0, uint64(req.Downloaded), 0),
@@ -126,11 +127,11 @@ func (m *Manager) HandleAnnouncePeer(ctx context.Context, req *model.AnnounceReq
 		return NewInfoHashRoot(req.InfoHash)
 	})
 	if peer.Type == model.PeerTypeWebtorrent && req.Conn != nil {
-		peer.Conn.CloseCallback = func() {
+		peer.Conn.SetCloseCallback(req.InfoHash, func() {
 			if v, ok := root.LoadAndDelete(req.PeerID); ok {
 				v.Conn = nil
 			}
-		}
+		})
 	}
 	if !ok { // first seen torrent
 		if common.IsPeerConnectable(peer) {
@@ -138,7 +139,7 @@ func (m *Manager) HandleAnnouncePeer(ctx context.Context, req *model.AnnounceReq
 				root.LoadOrStore(peer.GetKey(), peer)
 			}
 		}
-		go producer.SendPeerEvent(ctx, req.InfoHash, peer)
+		gopool.CtxGo(ctx, func() { producer.SendPeerEvent(ctx, req.InfoHash, peer) })
 		return nil, nil
 	}
 	if peer.Event == common.PeerEvent_Stopped { // stopped peer must remove and return nothing
@@ -148,22 +149,28 @@ func (m *Manager) HandleAnnouncePeer(ctx context.Context, req *model.AnnounceReq
 	// add to peer list
 	gopool.CtxGo(ctx, func() {
 		if knownPeer, ok := root.LoadAndDelete(peer.GetKey()); ok {
-			// update current record
-			if (knownPeer.Left != 0 && peer.Left == 0) || knownPeer.Event != peer.Event {
-				go producer.SendPeerEvent(ctx, req.InfoHash, peer)
+			// Preserve omitted fields and completion state before updating the record.
+			peer.PreserveSeederStatus(knownPeer)
+			if (knownPeer.Left != 0 && peer.Left == 0) || (peer.Event != common.PeerEvent_Unknown && knownPeer.Event != peer.Event) {
+				gopool.CtxGo(ctx, func() { producer.SendPeerEvent(ctx, req.InfoHash, peer) })
 			}
 			knownPeer.Uploaded = peer.Uploaded
 			knownPeer.Downloaded = peer.Downloaded
 			knownPeer.LastSeen = peer.LastSeen
-			knownPeer.Event = peer.Event
-			knownPeer.Left = peer.Left
-			knownPeer.Event = peer.Event
+			if peer.Event != common.PeerEvent_Unknown || peer.LeftPresent {
+				knownPeer.Event = peer.Event
+			}
+			if peer.LeftPresent {
+				knownPeer.Left = peer.Left
+				knownPeer.LeftPresent = true
+			}
+			knownPeer.SetSeederStatusFrom(peer)
 			root.Store(knownPeer.GetKey(), knownPeer)
 		} else {
 			// new peer!
 			if common.IsPeerConnectable(peer) { // skip private ip
 				root.LoadOrStore(peer.GetKey(), peer)
-				go producer.SendPeerEvent(ctx, req.InfoHash, peer)
+				gopool.CtxGo(ctx, func() { producer.SendPeerEvent(ctx, req.InfoHash, peer) })
 			}
 		}
 	})
@@ -239,16 +246,13 @@ func (m *Manager) Scrape(ctx context.Context, infoHash string) (*model.ScrapeFil
 				expiredPeer = append(expiredPeer, k)
 				return true
 			}
-			if value.Left == 0 {
-				downloaded.Add(1)
+			if value.IsSeeder() {
 				complete.Add(1)
-				if value.Event != common.PeerEvent_Stopped {
-					seeder.Add(1)
+				seeder.Add(1)
+				// Downloaded remains tied to an explicit zero-left report.
+				if value.Left == 0 {
+					downloaded.Add(1)
 				}
-				return true
-			}
-			if value.Event == common.PeerEvent_Completed {
-				complete.Add(1)
 			} else {
 				incomplete.Add(1)
 			}

@@ -16,11 +16,22 @@ type HttpAnnounceRequest struct {
 	Port       int      `json:"port" query:"port,required"`
 	Uploaded   int64    `json:"uploaded" query:"uploaded"`
 	Downloaded int64    `json:"downloaded" query:"downloaded"`
-	Left       int64    `json:"left" query:"left"`
+	Left       *int64   `json:"left" query:"left"`
 	NumWant    int      `default:"50" json:"numwant" query:"numwant"`
 	Type       PeerType `json:"type" query:"type"`
 	Compact    int8     `default:"1" json:"compact" query:"compact"`
 }
+
+// LeftOr returns the reported remaining bytes, or fallback when left was omitted.
+func (r *HttpAnnounceRequest) LeftOr(fallback int64) int64 {
+	if r == nil || r.Left == nil {
+		return fallback
+	}
+	return *r.Left
+}
+
+// Int64Ptr returns a pointer to value for optional numeric request fields.
+func Int64Ptr(value int64) *int64 { return &value }
 
 // AnnounceRequest Bittorrent Announce Request https://wiki.theory.org/BitTorrent_Tracker_Protocol
 type AnnounceRequest struct {
