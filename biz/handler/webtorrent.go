@@ -10,12 +10,10 @@ import (
 	"github.com/PBH-BTN/trunker/biz/services/peer/common"
 	peer "github.com/PBH-BTN/trunker/biz/services/peer/websocket"
 	"github.com/PBH-BTN/trunker/service/metrics"
-	"github.com/PBH-BTN/trunker/utils/bittorrent"
 	"github.com/PBH-BTN/trunker/utils/conv"
 	"github.com/PBH-BTN/trunker/utils/http"
 	"github.com/PBH-BTN/trunker/utils/webtorrent"
 	"github.com/bytedance/gopkg/lang/fastrand"
-	"github.com/bytedance/gopkg/util/gopool"
 	"github.com/bytedance/sonic"
 	"github.com/bytedance/sonic/ast"
 	"github.com/cloudwego/hertz/pkg/app"
@@ -121,9 +119,7 @@ func handleWSAnswer(ctx context.Context, msg []byte) error {
 func handleWSAnnounce(ctx context.Context, msg []byte, c *app.RequestContext, conn *model.Conn) error {
 	req := model.AnnounceRequest{}
 	if err := json.Unmarshal(msg, &req); err != nil {
-		metrics.EmitCounter(metrics.CounterInvalidRequest, 1, map[string]string{
-			metrics.LabelReason: "bind error",
-		})
+		metrics.RecordInvalidRequest(metrics.InvalidReasonBindError)
 		return err
 	}
 	// The raw info hash is an utf-8 encoded bytes, which should be converted to iso-8859-1
@@ -132,12 +128,7 @@ func handleWSAnnounce(ctx context.Context, msg []byte, c *app.RequestContext, co
 	if !validAnnounceReq(&req.HttpAnnounceRequest) {
 		return errors.New("invalid request")
 	}
-	gopool.CtxGo(ctx, func() {
-		metrics.EmitCounter(metrics.CounterAnnounce, 1, map[string]string{
-			metrics.LabelSource: "websocket",
-			metrics.LabelClient: bittorrent.ParsePeerID(req.PeerID),
-		})
-	})
+	metrics.RecordAnnounce(metrics.SourceWebsocket, req.PeerID)
 	req.ClientIP = http.GetClientIP(ctx, c)
 	if !common.DisableSaveUA() {
 		req.UserAgent = common.TruncateUABytes(c.UserAgent())

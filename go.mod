@@ -24,8 +24,8 @@ require (
 	github.com/libp2p/go-buffer-pool v0.1.0
 	github.com/panjf2000/gnet/v2 v2.10.1
 	github.com/prometheus/client_golang v1.25.0
+	github.com/prometheus/client_model v0.6.3
 	github.com/stretchr/testify v1.12.1
-	github.com/wasilibs/go-re2 v1.13.0
 	github.com/xxjwxc/gowp v0.0.0-20240929033016-5be68d222389
 	github.com/zhangyunhao116/fastrand v0.5.0
 	golang.org/x/exp v0.0.0-20261221221335-b60be12c2001
@@ -62,7 +62,6 @@ require (
 	github.com/pandatix/go-abnf v0.6.0 // indirect
 	github.com/panjf2000/ants/v2 v2.12.1 // indirect
 	github.com/petermattis/goid v0.0.0-20261228125931-fce0e5ba4d8e // indirect
-	github.com/prometheus/client_model v0.6.3 // indirect
 	github.com/prometheus/common v0.75.0 // indirect
 	github.com/prometheus/procfs v0.23.0 // indirect
 	github.com/tidwall/gjson v1.22.2 // indirect

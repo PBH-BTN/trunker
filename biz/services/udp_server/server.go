@@ -47,80 +47,87 @@ func NewUDPServer() *UDPServer {
 	}
 	return s
 }
+var errInvalidRequest = errors.New("invalid request")
+
+func classifyUDPError(err error) metrics.UDPErrorReason {
+	if errors.Is(err, errInvalidRequest) {
+		return metrics.UDPErrorInvalidRequest
+	}
+	return metrics.UDPErrorInternal
+}
+
 func (s *UDPServer) OnTraffic(conn gnet.Conn) gnet.Action {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second*8)
 	defer cancel()
-	start := time.Now()
+	metricsOn := metrics.Enabled()
+	var start time.Time
+	if metricsOn {
+		start = time.Now()
+	}
 	defer func() {
 		if err := recover(); err != nil {
 			hlog.CtxErrorf(ctx, "panic:%s", err)
 			println(string(debug.Stack()))
 		}
 	}()
-	err := s.handleRequest(ctx, conn)
-	cost := time.Now().Sub(start)
+	action, err := s.handleRequest(ctx, conn)
 	if err != nil {
 		hlog.CtxErrorf(ctx, "failed to handle request:%s", err.Error())
-		metrics.EmitCounter(metrics.CounterUDPRequestError, 1, map[string]string{
-			metrics.LabelReason: err.Error(),
-			metrics.LabelAction: "unknown",
-		})
-
+		if metricsOn {
+			metrics.RecordUDPRequestError(action, classifyUDPError(err))
+		}
 	}
-	if conn.Context() == nil {
-		conn.SetContext("unknown")
+	if metricsOn {
+		metrics.RecordUDPRequest(action)
+		metrics.ObserveUDPLatency(action, float64(time.Since(start).Microseconds()))
 	}
-	metrics.EmitCounter(metrics.CounterUDPRequest, 1, map[string]string{
-		metrics.LabelAction: conn.Context().(string),
-	})
-	metrics.ObserveHistogram(metrics.HistogramLatency, float64(cost.Microseconds()), map[string]string{
-		metrics.LabelAction: conn.Context().(string),
-	})
 
 	return gnet.None
 }
 
-func (s *UDPServer) handleRequest(ctx context.Context, conn gnet.Conn) error {
+func (s *UDPServer) handleRequest(ctx context.Context, conn gnet.Conn) (metrics.UDPAction, error) {
 	headerBuf, err := conn.Next(-1) // connection_id or protocol_id
 	if err != nil || len(headerBuf) < 16 {
-		return errors.New("invalid request")
+		return metrics.UDPActionUnknown, errInvalidRequest
 	}
 	connectionID := binary.BigEndian.Uint64(headerBuf[:8])
 	action := binary.BigEndian.Uint32(headerBuf[8:12])
 	transactionID := binary.BigEndian.Uint32(headerBuf[12:16])
 	if connectionID == ProtocolID && action == ActionConnect {
-		conn.SetContext("connection")
 		if err := s.handleConnection(ctx, conn.RemoteAddr(), transactionID, conn); err != nil {
 			hlog.CtxErrorf(ctx, "failed to handle connection:%s", err.Error())
-			return err
+			return metrics.UDPActionConnect, err
 		}
-		return nil
+		return metrics.UDPActionConnect, nil
 	}
 
 	if c, ok := s.connectionList.Load(connectionID); ok {
 		if c.remoteAddr.String() != conn.RemoteAddr().String() {
 			responseError(conn, transactionID, errors.New("connection mismatch"))
-			return nil
+			return metrics.UDPActionUnknown, nil
 		}
-		var err error
+		var (
+			udpAction metrics.UDPAction
+			reqErr    error
+		)
 		switch action {
 		case ActionAnnounce:
-			conn.SetContext("announce")
-			err = s.handleAnnounce(ctx, conn.RemoteAddr().(*net.UDPAddr), transactionID, conn, headerBuf[16:])
+			udpAction = metrics.UDPActionAnnounce
+			reqErr = s.handleAnnounce(ctx, conn.RemoteAddr().(*net.UDPAddr), transactionID, conn, headerBuf[16:])
 		case ActionScrape:
-			conn.SetContext("scrape")
-			err = s.handleScrape(ctx, transactionID, conn, headerBuf[16:])
+			udpAction = metrics.UDPActionScrape
+			reqErr = s.handleScrape(ctx, transactionID, conn, headerBuf[16:])
 		default:
-			conn.SetContext("unknown")
-			err = errors.New("invalid action")
+			udpAction = metrics.UDPActionUnknown
+			reqErr = errors.New("invalid action")
 		}
-		if err != nil {
-			responseError(conn, transactionID, err)
+		if reqErr != nil {
+			responseError(conn, transactionID, reqErr)
 		}
-		return nil
+		return udpAction, nil
 	} else {
 		responseError(conn, transactionID, errors.New("connection expired"))
-		return nil
+		return metrics.UDPActionUnknown, nil
 	}
 
 }
