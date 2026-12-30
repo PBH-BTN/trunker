@@ -8,12 +8,11 @@ The configuration file is in YAML format, you can find the example configuration
 
 |ttl |The time of a peer announce next time. |3600s 
 |intervalTask |The interval of the task to clean the expired peers. |600s 
-|*mode* |trunker provides 3 running mode: memory, db and rpc|*required*,`memory`
-|memory/database |Depends on your mode, this can be 2 different struct. | 
+|*mode* |trunker provides 2 running mode: memory and rpc|*required*,`memory`
+|memory |Memory mode configuration. | 
 |useUnixSocket |Use Unix Socket instead tcp |false 
 |hostPorts |The host and port of the server, For unix socket mode, this is the file name of the sock file. |`127.0.0.1:8888`
 |useAnnounceIP |Allow peer to announce its IP in the query string. |true 
-|enableEventProducer |Send peer event to the mq. Caution: This will produce tons of message. |false
 |enableMetrics|Enable prometheus metrics|false
 |metricsHostPorts|The host and port of the metrics server|`127.0.0.1:9091`
 |udpServer| The config of the UDP server| false
@@ -40,27 +39,6 @@ If your mode is `memory`, you can use the following configuration.
 |maxPeersPerTorrent |The max number of peers per torrent. |100 
 |shard |The number of shards. More shards will improve response time, by cost more memory. |16
 |enableWS|Enable Websocket tracker for WebTorrents|false
-|===
-
-== Database
-
-=== What is database mode?
-
-In database mode, tracker will save all the data in the db, which is convenience for external analysis and backup. The performance is depended on the database, so please confirm your database is powerful enough. Currently only `MySQL` is supported and https://myrocks.io/[rocksdb] is recommended.
-
-=== Config
-
-If your mode is `database`, following configuration are *required*.
-
-[cols="<,<,<"]
-|===
-|Name |Description |Default 
-
-|database |The database name. |*required*, no default 
-|host |The database host. |*required*, no default 
-|port |The database port. |*required*, no default 
-|user |The database user. |*required*, no default 
-|pass |The database password. |*required*, no default 
 |===
 
 == RPC Mode
@@ -125,25 +103,3 @@ CAUTION: UDP server can't be protected with CDN, you should protect it by yourse
 == JSON Config
 
 JSON config is also supported with env `TRUNKER_CONFIG`, this will be useful for docker.
-
-== Other Config
-=== Cache
-Trunker support to use redis as cache, which is useful for scrape.
-The redis config is in the `cache` field.
-[cols="<,<,<"]
-|===
-|Name |Description |Default
-
-|enable |Enable redis cache|false
-|network |Network type of redis instance, `tcp` or `unix`|`tcp`
-|addr|Address of redis|127.0.0.1:6379
-|===
-
-=== Rocketmq
-Trunker can send the peer event to the rocketmq, which is useful for the analysis.
-The rocketmq config is in the `rocketmq` field.
-[cols="<,<,<"]
-|===
-|Name |Description |Default
-|topic| The topic of the rocketmq|*required*, no default
-|endpoint| The endpoint of the rocketmq|*required*, no default

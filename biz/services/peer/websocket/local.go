@@ -5,22 +5,16 @@ import (
 	"errors"
 	"math"
 	"net"
-	"runtime"
 	"strings"
-	"sync/atomic"
 	"time"
 
-	"github.com/PBH-BTN/trunker/biz/config"
 	"github.com/PBH-BTN/trunker/biz/model"
 	"github.com/PBH-BTN/trunker/biz/services/peer/common"
-	"github.com/PBH-BTN/trunker/biz/services/producer"
-	"github.com/PBH-BTN/trunker/service/cache"
 	"github.com/PBH-BTN/trunker/utils"
 	"github.com/PBH-BTN/trunker/utils/collections/mapx"
 	"github.com/bytedance/gg/gcond"
 	"github.com/bytedance/gopkg/util/gopool"
 	json "github.com/bytedance/sonic"
-	"github.com/xxjwxc/gowp/workpool"
 )
 
 type manager struct {
@@ -36,6 +30,28 @@ func newManager() *manager {
 type infoHashRoot struct {
 	infoHash string
 	peerMap  mapx.SyncStringMap[*common.Peer]
+	scrape   common.ScrapeCounter
+}
+
+func (r *infoHashRoot) loadOrStore(key string, peer *common.Peer) (*common.Peer, bool) {
+	actual, loaded := r.peerMap.LoadOrStore(key, peer)
+	if !loaded {
+		r.scrape.Add(peer.Left, peer.Event)
+	}
+	return actual, loaded
+}
+
+func (r *infoHashRoot) loadAndDelete(key string) (*common.Peer, bool) {
+	v, loaded := r.peerMap.LoadAndDelete(key)
+	if loaded {
+		r.scrape.Remove(v.Left, v.Event)
+	}
+	return v, loaded
+}
+
+func (r *infoHashRoot) delete(key string) bool {
+	_, ok := r.loadAndDelete(key)
+	return ok
 }
 
 func (m *manager) HandleAnnouncePeer(ctx context.Context, req *model.AnnounceRequest) ([]*common.Peer, error) {
@@ -71,36 +87,34 @@ func (m *manager) HandleAnnouncePeer(ctx context.Context, req *model.AnnounceReq
 		}
 	})
 	peer.Conn.CloseCallback = func() {
-		if v, ok := root.peerMap.LoadAndDelete(req.PeerID); ok {
+		if v, ok := root.loadAndDelete(req.PeerID); ok {
 			v.Conn = nil
 		}
 	}
 	if !ok { // first seen torrent
-		root.peerMap.LoadOrStore(peer.GetKey(), peer)
-		go producer.SendPeerEvent(ctx, req.InfoHash, peer)
+		root.loadOrStore(peer.GetKey(), peer)
 		return nil, nil
 	}
 	if peer.Event == common.PeerEvent_Stopped { // stopped peer must remove and return nothing
 		_ = peer.Conn.Close()
-		root.peerMap.Delete(peer.GetKey())
+		root.delete(peer.GetKey())
 		return nil, nil
 	}
 	// add to peer list
 	gopool.CtxGo(ctx, func() {
 		if knownPeer, ok := root.peerMap.Load(peer.GetKey()); ok {
+			oldLeft, oldEvent := knownPeer.Left, knownPeer.Event
 			// update current record
-			if (knownPeer.Left != 0 && peer.Left == 0) || knownPeer.Event != peer.Event {
-				go producer.SendPeerEvent(ctx, req.InfoHash, peer)
-			}
 			knownPeer.Uploaded = peer.Uploaded
 			knownPeer.Downloaded = peer.Downloaded
 			knownPeer.LastSeen = peer.LastSeen
 			knownPeer.Event = peer.Event
 			knownPeer.Left = peer.Left
 			knownPeer.Event = peer.Event
+			root.scrape.Update(oldLeft, oldEvent, peer.Left, peer.Event)
 		} else {
 			// new peer!
-			root.peerMap.LoadOrStore(peer.GetKey(), peer)
+			root.loadOrStore(peer.GetKey(), peer)
 		}
 	})
 	// get return
@@ -131,12 +145,7 @@ func (m *manager) HandleAnnouncePeer(ctx context.Context, req *model.AnnounceReq
 	return resp, nil
 }
 
-func (m *manager) Scrape(ctx context.Context, infoHash string) (*model.ScrapeFile, error) {
-	if config.AppConfig.Cache.Enable {
-		if v, ok := cache.Get[model.ScrapeFile](ctx, "scrape_ws_"+infoHash); ok {
-			return v, nil
-		}
-	}
+func (m *manager) Scrape(_ context.Context, infoHash string) (*model.ScrapeFile, error) {
 	root, ok := m.infoHashMap.Load(infoHash)
 	if !ok {
 		return &model.ScrapeFile{
@@ -146,39 +155,7 @@ func (m *manager) Scrape(ctx context.Context, infoHash string) (*model.ScrapeFil
 			Seeder:     0,
 		}, nil
 	}
-	var complete, incomplete, downloaded, seeder atomic.Int64
-	p := workpool.New(runtime.NumCPU() * 2)
-	root.peerMap.Range(func(_ string, value *common.Peer) bool {
-		p.Do(func() error {
-			if value.Left == 0 {
-				downloaded.Add(1)
-				complete.Add(1)
-				if value.Event != common.PeerEvent_Stopped {
-					seeder.Add(1)
-				}
-				return nil
-			}
-			if value.Event == common.PeerEvent_Completed {
-				complete.Add(1)
-			} else {
-				incomplete.Add(1)
-			}
-			return nil
-		})
-		return true
-	})
-
-	_ = p.Wait()
-	ret := &model.ScrapeFile{
-		Seeder:     int(seeder.Load()),
-		Complete:   int(complete.Load()),
-		Incomplete: int(incomplete.Load()),
-		Downloaded: int(downloaded.Load()), // 这个目前不实现
-	}
-	if config.AppConfig.Cache.Enable {
-		_ = cache.Set(ctx, "scrape_ws_"+infoHash, ret, time.Minute*5)
-	}
-	return ret, nil
+	return root.scrape.Snapshot(), nil
 }
 
 func (m *manager) AnswerToPeer(ctx context.Context, infoHash string, peerID string, answerBody []byte) error {

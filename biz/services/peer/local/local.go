@@ -11,8 +11,6 @@ import (
 	"github.com/PBH-BTN/trunker/biz/config"
 	"github.com/PBH-BTN/trunker/biz/model"
 	"github.com/PBH-BTN/trunker/biz/services/peer/common"
-	"github.com/PBH-BTN/trunker/biz/services/producer"
-	"github.com/PBH-BTN/trunker/service/cache"
 	"github.com/PBH-BTN/trunker/utils"
 	"github.com/PBH-BTN/trunker/utils/collections/mapx"
 	"github.com/bytedance/gg/gcond"
@@ -23,6 +21,7 @@ type InfoHashRoot struct {
 	peerMap       [3]mapx.SyncStringMap[*common.Peer] // always keep 3 map, one for write, one for readonly and one keeps empty
 	lastClean     time.Time
 	infoHash      string
+	scrape        common.ScrapeCounter
 	currentActive uint32
 }
 
@@ -53,6 +52,7 @@ func (i *InfoHashRoot) LoadAndDelete(key string) (*common.Peer, bool) {
 	var found bool
 	for _, peerMap := range i.peerMap {
 		if v, ok := peerMap.LoadAndDelete(key); ok {
+			i.scrape.Remove(v.Left, v.Event)
 			found = true
 			if foundPeer == nil || v.LastSeen.After(foundPeer.LastSeen) {
 				foundPeer = v
@@ -63,19 +63,26 @@ func (i *InfoHashRoot) LoadAndDelete(key string) (*common.Peer, bool) {
 }
 
 func (i *InfoHashRoot) Delete(key string) bool {
-	result := false
-	for _, peerMap := range i.peerMap {
-		result = result || peerMap.Delete(key)
-	}
-	return result
+	_, ok := i.LoadAndDelete(key)
+	return ok
 }
 
 func (i *InfoHashRoot) LoadOrStore(key string, peer *common.Peer) (*common.Peer, bool) {
-	return i.peerMap[i.currentActive].LoadOrStore(key, peer)
+	actual, loaded := i.peerMap[atomic.LoadUint32(&i.currentActive)].LoadOrStore(key, peer)
+	if !loaded {
+		i.scrape.Add(peer.Left, peer.Event)
+	}
+	return actual, loaded
 }
 
 func (i *InfoHashRoot) Store(key string, peer *common.Peer) {
-	i.peerMap[i.currentActive].Store(key, peer)
+	active := i.peerMap[atomic.LoadUint32(&i.currentActive)]
+	if old, loaded := active.LoadAndDelete(key); loaded {
+		i.scrape.Remove(old.Left, old.Event)
+	}
+	if _, loaded := active.LoadOrStore(key, peer); !loaded {
+		i.scrape.Add(peer.Left, peer.Event)
+	}
 }
 
 func (i *InfoHashRoot) Len() int {
@@ -138,7 +145,6 @@ func (m *Manager) HandleAnnouncePeer(ctx context.Context, req *model.AnnounceReq
 				root.LoadOrStore(peer.GetKey(), peer)
 			}
 		}
-		go producer.SendPeerEvent(ctx, req.InfoHash, peer)
 		return nil, nil
 	}
 	if peer.Event == common.PeerEvent_Stopped { // stopped peer must remove and return nothing
@@ -149,9 +155,6 @@ func (m *Manager) HandleAnnouncePeer(ctx context.Context, req *model.AnnounceReq
 	gopool.CtxGo(ctx, func() {
 		if knownPeer, ok := root.LoadAndDelete(peer.GetKey()); ok {
 			// update current record
-			if (knownPeer.Left != 0 && peer.Left == 0) || knownPeer.Event != peer.Event {
-				go producer.SendPeerEvent(ctx, req.InfoHash, peer)
-			}
 			knownPeer.Uploaded = peer.Uploaded
 			knownPeer.Downloaded = peer.Downloaded
 			knownPeer.LastSeen = peer.LastSeen
@@ -163,7 +166,6 @@ func (m *Manager) HandleAnnouncePeer(ctx context.Context, req *model.AnnounceReq
 			// new peer!
 			if common.IsPeerConnectable(peer) { // skip private ip
 				root.LoadOrStore(peer.GetKey(), peer)
-				go producer.SendPeerEvent(ctx, req.InfoHash, peer)
 			}
 		}
 	})
@@ -204,18 +206,26 @@ func (m *Manager) HandleAnnouncePeer(ctx context.Context, req *model.AnnounceReq
 			}
 		})
 	}
-	if root.peerMap[root.currentActive].Len() > config.AppConfig.Tracker.Memory.MaxPeersPerTorrent/2 { // reach max, start to eject
-		current := root.currentActive
+	if root.peerMap[atomic.LoadUint32(&root.currentActive)].Len() > config.AppConfig.Tracker.Memory.MaxPeersPerTorrent/2 { // reach max, start to eject
+		current := atomic.LoadUint32(&root.currentActive)
 		if atomic.CompareAndSwapUint32(&root.currentActive, current, (current+1)%3) { // write head switch to next
 			// empty the oldest map
-			root.peerMap[(current+2)%3] = mapx.NewSkipMap[*common.Peer]()
+			oldIdx := (current + 2) % 3
+			oldMap := root.peerMap[oldIdx]
+			root.peerMap[oldIdx] = mapx.NewSkipMap[*common.Peer]()
+			oldMap.Range(func(k string, _ *common.Peer) bool {
+				if v, ok := oldMap.LoadAndDelete(k); ok {
+					root.scrape.Remove(v.Left, v.Event)
+				}
+				return true
+			})
 		}
 	}
 
 	return resp, nil
 }
 
-func (m *Manager) Scrape(ctx context.Context, infoHash string) (*model.ScrapeFile, error) {
+func (m *Manager) Scrape(_ context.Context, infoHash string) (*model.ScrapeFile, error) {
 	root, ok := m.infoHashMap.Load(infoHash)
 	if !ok {
 		return &model.ScrapeFile{
@@ -225,54 +235,7 @@ func (m *Manager) Scrape(ctx context.Context, infoHash string) (*model.ScrapeFil
 			Seeder:     0,
 		}, nil
 	}
-	if config.AppConfig.Cache.Enable {
-		if v, ok := cache.Get[model.ScrapeFile](ctx, "scrape_"+infoHash); ok {
-			return v, nil
-		}
-	}
-	expireTime := time.Now().Add(time.Duration(-1*config.AppConfig.Tracker.TTL) * time.Second)
-	expiredPeer := make([]string, 0)
-	var complete, incomplete, downloaded, seeder atomic.Int64
-	for _, s := range root.peerMap {
-		s.Range(func(k string, value *common.Peer) bool {
-			if expireTime.After(value.LastSeen) { // expired peer
-				expiredPeer = append(expiredPeer, k)
-				return true
-			}
-			if value.Left == 0 {
-				downloaded.Add(1)
-				complete.Add(1)
-				if value.Event != common.PeerEvent_Stopped {
-					seeder.Add(1)
-				}
-				return true
-			}
-			if value.Event == common.PeerEvent_Completed {
-				complete.Add(1)
-			} else {
-				incomplete.Add(1)
-			}
-
-			return true
-		})
-	}
-	if len(expiredPeer) > 0 { // clear expired peer
-		gopool.CtxGo(ctx, func() {
-			for _, k := range expiredPeer {
-				root.Delete(k)
-			}
-		})
-	}
-	ret := &model.ScrapeFile{
-		Seeder:     int(seeder.Load()),
-		Complete:   int(complete.Load()),
-		Incomplete: int(incomplete.Load()),
-		Downloaded: int(downloaded.Load()),
-	}
-	if config.AppConfig.Cache.Enable {
-		_ = cache.Set(ctx, "scrape_"+infoHash, ret, time.Minute*5)
-	}
-	return ret, nil
+	return root.scrape.Snapshot(), nil
 }
 
 func (m *Manager) GetStatistic(_ context.Context) *common.StatisticInfo {

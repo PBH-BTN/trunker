@@ -6,7 +6,6 @@ import (
 	"github.com/PBH-BTN/trunker/biz/config"
 	"github.com/PBH-BTN/trunker/biz/model"
 	"github.com/PBH-BTN/trunker/biz/services/peer/common"
-	"github.com/PBH-BTN/trunker/biz/services/peer/database"
 	muxlocal "github.com/PBH-BTN/trunker/biz/services/peer/mux_local"
 	"github.com/PBH-BTN/trunker/biz/services/peer/rpc"
 )
@@ -46,8 +45,6 @@ func InitPeerManager() {
 	case config.RunningModeMemory:
 		manager = muxlocal.NewMuxLocalManager(config.AppConfig.Tracker.Memory.Shard)
 		manager.LoadFromPersist()
-	case config.RunningModeDB:
-		manager = database.NewDBManager()
 	case config.RunningModeRPC:
 		manager = rpc.NewManager(config.AppConfig.Tracker.RPC.RemoteServer)
 	default:
