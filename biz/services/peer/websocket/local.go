@@ -102,6 +102,23 @@ func (r *infoHashRoot) loadAndDelete(key string) (*Peer, bool) {
 	return v, loaded
 }
 
+// wsExpiryGraceSeconds covers the +100s announce interval jitter advertised in
+// biz/handler/webtorrent.go plus a small network leeway.
+const wsExpiryGraceSeconds int64 = 120
+
+func (r *infoHashRoot) loadAndDeleteIfConn(key string, expected *model.Conn) (*Peer, bool) {
+	r.mu.Lock()
+	v, loaded := r.peers[key]
+	if !loaded || v.GetConn() != expected {
+		r.mu.Unlock()
+		return nil, false
+	}
+	delete(r.peers, key)
+	r.scrape.Remove(v.Left, v.Event)
+	r.mu.Unlock()
+	return v, true
+}
+
 func (r *infoHashRoot) delete(key string) bool {
 	_, ok := r.loadAndDelete(key)
 	return ok
@@ -126,14 +143,29 @@ func (m *manager) HandleAnnouncePeer(_ context.Context, req *model.AnnounceReque
 	}
 	peer.SetConn(req.Conn)
 
+	cbKey := model.ConnCallbackKey{
+		InfoHash: req.InfoHash,
+		PeerID:   req.PeerID,
+	}
+
 	if peer.Event == common.PeerEvent_Stopped { // stopped peer must remove and return nothing without creating ghost roots
-		if req.Conn != nil {
-			_ = req.Conn.Close()
-		}
 		if root, ok := m.getRoot(req.InfoHash); ok {
-			root.delete(peer.ID)
+			if removed, deleted := root.loadAndDelete(peer.ID); deleted {
+				if oldConn := removed.GetConn(); oldConn != nil {
+					oldConn.UnregisterCloseCallback(cbKey)
+					removed.ClearConnIf(oldConn)
+				}
+			}
 			m.deleteIfEmpty(req.InfoHash, root)
 		}
+		if req.Conn != nil {
+			req.Conn.UnregisterCloseCallback(cbKey)
+			_ = req.Conn.CloseIfUnused()
+		}
+		return nil, nil
+	}
+
+	if req.Conn != nil && req.Conn.IsClosed() {
 		return nil, nil
 	}
 
@@ -152,22 +184,19 @@ func (m *manager) HandleAnnouncePeer(_ context.Context, req *model.AnnounceReque
 		infoHash := req.InfoHash
 		peerID := req.PeerID
 		target := root
-		// Set CloseCallback while holding root.mu before exposing conn to Clean().
-		req.Conn.CloseCallback = func() {
-			if v, ok := target.loadAndDelete(peerID); ok {
-				v.ClearConn()
+		closingConn := req.Conn
+		// Register callback under root.mu via Conn's leaf cbMu before exposing conn to Clean().
+		registered := req.Conn.RegisterCloseCallback(cbKey, func() {
+			if v, ok := target.loadAndDeleteIfConn(peerID, closingConn); ok {
+				v.ClearConnIf(closingConn)
+				m.deleteIfEmpty(infoHash, target)
 			}
-			m.deleteIfEmpty(infoHash, target)
+		})
+		if !registered {
+			root.mu.Unlock()
+			m.deleteIfEmpty(req.InfoHash, root)
+			return nil, nil
 		}
-	}
-
-	if !existed { // first seen torrent
-		if _, ok := root.peers[peer.ID]; !ok {
-			root.peers[peer.ID] = peer
-			root.scrape.Add(peer.Left, peer.Event)
-		}
-		root.mu.Unlock()
-		return nil, nil
 	}
 
 	if knownPeer, ok := root.peers[peer.ID]; ok {
@@ -184,12 +213,21 @@ func (m *manager) HandleAnnouncePeer(_ context.Context, req *model.AnnounceReque
 			knownPeer.ua = peer.ua
 		}
 		if req.Conn != nil {
+			oldConn := knownPeer.GetConn()
 			knownPeer.SetConn(req.Conn)
+			if oldConn != nil && oldConn != req.Conn {
+				oldConn.UnregisterCloseCallback(cbKey)
+			}
 		}
 		root.scrape.Update(oldLeft, oldEvent, peer.Left, peer.Event)
 	} else {
 		root.peers[peer.ID] = peer
 		root.scrape.Add(peer.Left, peer.Event)
+	}
+
+	if !existed && len(root.peers) == 1 { // first seen torrent
+		root.mu.Unlock()
+		return nil, nil
 	}
 
 	resp := make([]*Peer, 0, utils.Positive(min(len(root.peers), req.NumWant)))
@@ -219,7 +257,7 @@ func (m *manager) Clean() int64 {
 	if config.AppConfig != nil {
 		ttl = config.AppConfig.Tracker.TTL
 	}
-	expireBefore := now - ttl
+	expireBefore := now - ttl - wsExpiryGraceSeconds
 	disableUA := common.DisableSaveUA()
 
 	m.mu.RLock()
@@ -230,7 +268,7 @@ func (m *manager) Clean() int64 {
 	m.mu.RUnlock()
 
 	var cleaned int64
-	var toClose []*model.Conn
+	var toMaybeClose []*model.Conn
 	var emptyRoots []*infoHashRoot
 	for _, root := range roots {
 		root.mu.Lock()
@@ -246,12 +284,16 @@ func (m *manager) Clean() int64 {
 		if root.lastClean+ttl <= now {
 			for key, p := range root.peers {
 				conn := p.GetConn()
-				if conn == nil || (ttl > 0 && int64(p.LastSeen) < expireBefore) {
+				if conn == nil || conn.IsClosed() || (ttl > 0 && int64(p.LastSeen) < expireBefore) {
 					delete(root.peers, key)
 					root.scrape.Remove(p.Left, p.Event)
-					p.ClearConn()
 					if conn != nil {
-						toClose = append(toClose, conn)
+						p.ClearConnIf(conn)
+						conn.UnregisterCloseCallback(model.ConnCallbackKey{
+							InfoHash: root.infoHash,
+							PeerID:   key,
+						})
+						toMaybeClose = append(toMaybeClose, conn)
 					}
 					cleaned++
 				}
@@ -264,9 +306,9 @@ func (m *manager) Clean() int64 {
 		root.mu.Unlock()
 	}
 
-	// Close expired connections outside all locks so CloseCallback cannot deadlock.
-	for _, conn := range toClose {
-		_ = conn.Close()
+	// Close unused expired connections outside all locks so shared transports stay open and callbacks cannot deadlock.
+	for _, conn := range toMaybeClose {
+		_ = conn.CloseIfUnused()
 	}
 
 	if len(emptyRoots) > 0 {
@@ -323,7 +365,7 @@ func (m *manager) AnswerToPeer(_ context.Context, infoHash string, peerID string
 	err := conn.WriteJSON(resp)
 	if err != nil {
 		if strings.Contains(err.Error(), "close") {
-			peer.ClearConn()
+			peer.ClearConnIf(conn)
 			return errors.New("remote peer offline")
 		}
 		return err

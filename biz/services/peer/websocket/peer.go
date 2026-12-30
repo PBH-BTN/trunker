@@ -43,3 +43,7 @@ func (p *Peer) SetConn(c *model.Conn) {
 func (p *Peer) ClearConn() {
 	p.conn.Store(nil)
 }
+
+func (p *Peer) ClearConnIf(expected *model.Conn) bool {
+	return p.conn.CompareAndSwap(expected, nil)
+}

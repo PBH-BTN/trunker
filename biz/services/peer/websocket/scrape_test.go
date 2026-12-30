@@ -244,7 +244,7 @@ func TestWS_CleanExpiredAndEmptyRoots(t *testing.T) {
 	announce("ws-clean-disc-000002", 100, connDisc)
 	announce("ws-clean-act-0000003", 0, connAct)
 
-	old := time.Now().Add(-2 * time.Minute).Unix()
+	old := time.Now().Add(-5 * time.Minute).Unix()
 	root, ok := m.getRoot(ih)
 	require.True(t, ok)
 	root.mu.Lock()
@@ -348,6 +348,269 @@ func TestWS_ConcurrentAnnounceCleanClose(t *testing.T) {
 				}
 				if i%7 == 0 {
 					m.Clean()
+				}
+			}
+		}(g)
+	}
+	wg.Wait()
+}
+
+func TestWS_CleanRespectsJitterGrace(t *testing.T) {
+	prev := config.AppConfig
+	t.Cleanup(func() { config.AppConfig = prev })
+	config.AppConfig = &config.Config{
+		Tracker: config.TrackerConfig{TTL: 60},
+	}
+
+	ctx := context.Background()
+	m := newManager()
+	ih := "ws-jitter-0000000001"
+	keepPID := "ws-jitter-keep-00001"
+	dropPID := "ws-jitter-drop-00002"
+	keepConn := model.NewConn(nil)
+	dropConn := model.NewConn(nil)
+
+	for _, entry := range []struct {
+		pid  string
+		conn *model.Conn
+	}{
+		{keepPID, keepConn},
+		{dropPID, dropConn},
+	} {
+		_, err := m.HandleAnnouncePeer(ctx, &model.AnnounceRequest{
+			HttpAnnounceRequest: model.HttpAnnounceRequest{
+				InfoHash: ih,
+				PeerID:   entry.pid,
+				ClientIP: net.ParseIP("1.2.3.4"),
+				Port:     6881,
+				Left:     100,
+				Event:    "started",
+				NumWant:  10,
+				Type:     model.PeerTypeWebtorrent,
+			},
+			Conn:   entry.conn,
+			Source: model.SourceWS,
+		})
+		require.NoError(t, err)
+	}
+
+	now := time.Now().Unix()
+	root, ok := m.getRoot(ih)
+	require.True(t, ok)
+	root.mu.Lock()
+	root.peers[keepPID].LastSeen = uint32(now - 60 - 100)
+	root.peers[dropPID].LastSeen = uint32(now - 60 - 121)
+	root.lastClean = now - 60
+	root.mu.Unlock()
+
+	cleaned := m.Clean()
+	assert.Equal(t, int64(1), cleaned)
+	assert.False(t, keepConn.IsClosed())
+	assert.True(t, dropConn.IsClosed())
+
+	root.mu.Lock()
+	_, keepExists := root.peers[keepPID]
+	_, dropExists := root.peers[dropPID]
+	root.mu.Unlock()
+	assert.True(t, keepExists)
+	assert.False(t, dropExists)
+}
+
+func TestWS_SharedConnIndependentSwarmExpiry(t *testing.T) {
+	prev := config.AppConfig
+	t.Cleanup(func() { config.AppConfig = prev })
+	config.AppConfig = &config.Config{
+		Tracker: config.TrackerConfig{TTL: 60},
+	}
+
+	ctx := context.Background()
+	m := newManager()
+	ihA := "ws-shared-a-00000001"
+	ihB := "ws-shared-b-00000002"
+	pid := "ws-shared-peer-00001"
+	conn := model.NewConn(nil)
+
+	announce := func(ih, event string) {
+		_, err := m.HandleAnnouncePeer(ctx, &model.AnnounceRequest{
+			HttpAnnounceRequest: model.HttpAnnounceRequest{
+				InfoHash: ih,
+				PeerID:   pid,
+				ClientIP: net.ParseIP("1.2.3.4"),
+				Port:     6881,
+				Left:     0,
+				Event:    event,
+				NumWant:  10,
+				Type:     model.PeerTypeWebtorrent,
+			},
+			Conn:   conn,
+			Source: model.SourceWS,
+		})
+		require.NoError(t, err)
+	}
+
+	announce(ihA, "started")
+	announce(ihB, "started")
+
+	// Expire only swarm A; swarm B and the shared connection must stay active.
+	old := time.Now().Add(-5 * time.Minute).Unix()
+	rootA, ok := m.getRoot(ihA)
+	require.True(t, ok)
+	rootA.mu.Lock()
+	rootA.peers[pid].LastSeen = uint32(old)
+	rootA.lastClean = old
+	rootA.mu.Unlock()
+
+	assert.Equal(t, int64(1), m.Clean())
+	_, existsA := m.getRoot(ihA)
+	assert.False(t, existsA)
+	assert.False(t, conn.IsClosed())
+
+	rootB, existsB := m.getRoot(ihB)
+	require.True(t, existsB)
+	rootB.mu.Lock()
+	peerB := rootB.peers[pid]
+	rootB.mu.Unlock()
+	require.NotNil(t, peerB)
+	assert.Same(t, conn, peerB.GetConn())
+
+	// Stopping the final swarm membership closes the now-unused connection.
+	announce(ihB, "stopped")
+	_, existsB = m.getRoot(ihB)
+	assert.False(t, existsB)
+	assert.True(t, conn.IsClosed())
+
+	// Closing a shared connection removes memberships from both swarms.
+	conn2 := model.NewConn(nil)
+	conn = conn2
+	announce(ihA, "started")
+	announce(ihB, "started")
+	require.NoError(t, conn2.Close())
+	_, existsA = m.getRoot(ihA)
+	_, existsB = m.getRoot(ihB)
+	assert.False(t, existsA)
+	assert.False(t, existsB)
+}
+
+func TestWS_OldConnCloseDoesNotDeleteReconnectedPeer(t *testing.T) {
+	ctx := context.Background()
+	m := newManager()
+	ih := "ws-reconn-0000000001"
+	pid := "ws-reconn-peer-00001"
+	conn1 := model.NewConn(nil)
+	conn2 := model.NewConn(nil)
+
+	announce := func(c *model.Conn) {
+		_, err := m.HandleAnnouncePeer(ctx, &model.AnnounceRequest{
+			HttpAnnounceRequest: model.HttpAnnounceRequest{
+				InfoHash: ih,
+				PeerID:   pid,
+				ClientIP: net.ParseIP("1.2.3.4"),
+				Port:     6881,
+				Left:     0,
+				Event:    "started",
+				NumWant:  10,
+				Type:     model.PeerTypeWebtorrent,
+			},
+			Conn:   c,
+			Source: model.SourceWS,
+		})
+		require.NoError(t, err)
+	}
+
+	announce(conn1)
+	announce(conn2)
+
+	root, ok := m.getRoot(ih)
+	require.True(t, ok)
+
+	// Simulate a stale callback firing directly against conn1.
+	removed, deleted := root.loadAndDeleteIfConn(pid, conn1)
+	assert.Nil(t, removed)
+	assert.False(t, deleted)
+
+	// Closing conn1 must leave conn2's peer and scrape state intact.
+	require.NoError(t, conn1.Close())
+	root.mu.Lock()
+	p := root.peers[pid]
+	root.mu.Unlock()
+	require.NotNil(t, p)
+	assert.Same(t, conn2, p.GetConn())
+	got, err := m.Scrape(ctx, ih)
+	require.NoError(t, err)
+	assert.Equal(t, model.ScrapeFile{Complete: 1, Incomplete: 0, Downloaded: 1, Seeder: 1}, *got)
+}
+
+func TestWS_PeerClearConnIf(t *testing.T) {
+	conn1 := model.NewConn(nil)
+	conn2 := model.NewConn(nil)
+	p := &Peer{}
+	p.SetConn(conn1)
+	p.SetConn(conn2)
+
+	assert.False(t, p.ClearConnIf(conn1))
+	assert.Same(t, conn2, p.GetConn())
+	assert.True(t, p.ClearConnIf(conn2))
+	assert.Nil(t, p.GetConn())
+}
+
+func TestWS_ConcurrentSharedConnRace(t *testing.T) {
+	prev := config.AppConfig
+	t.Cleanup(func() { config.AppConfig = prev })
+	config.AppConfig = &config.Config{
+		Tracker: config.TrackerConfig{TTL: 0},
+	}
+
+	ctx := context.Background()
+	m := newManager()
+	ihs := []string{
+		"ws-shrace-ih-0000001",
+		"ws-shrace-ih-0000002",
+		"ws-shrace-ih-0000003",
+	}
+	conns := make([]*model.Conn, 4)
+	for i := range conns {
+		conns[i] = model.NewConn(nil)
+	}
+
+	var wg sync.WaitGroup
+	for g := 0; g < 8; g++ {
+		wg.Add(1)
+		go func(gid int) {
+			defer wg.Done()
+			for i := 0; i < 120; i++ {
+				ih := ihs[(gid+i)%len(ihs)]
+				pid := fmt.Sprintf("ws-sh-%02d-%011d", gid%4, i%4)
+				conn := conns[(gid+i)%len(conns)]
+				event := "started"
+				if i%6 == 0 {
+					event = "stopped"
+				} else if i%4 == 0 {
+					event = "completed"
+				}
+				_, err := m.HandleAnnouncePeer(ctx, &model.AnnounceRequest{
+					HttpAnnounceRequest: model.HttpAnnounceRequest{
+						InfoHash: ih,
+						PeerID:   pid,
+						ClientIP: net.ParseIP("1.2.3.4"),
+						Port:     6881,
+						Left:     int64(i % 2),
+						Event:    event,
+						NumWant:  10,
+						Type:     model.PeerTypeWebtorrent,
+					},
+					Conn:   conn,
+					Source: model.SourceWS,
+				})
+				if err != nil {
+					t.Errorf("HandleAnnouncePeer error: %v", err)
+					return
+				}
+				_, _ = m.Scrape(ctx, ih)
+				if i%9 == 0 {
+					m.Clean()
+				}
+				if i%30 == 0 {
+					_ = conn.Close()
 				}
 			}
 		}(g)

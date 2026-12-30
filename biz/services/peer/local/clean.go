@@ -24,10 +24,14 @@ func (m *Manager) Clean() int64 {
 	m.mu.RUnlock()
 
 	var cleaned int64
-	var emptyHashes []common.InfoHash
+	var emptyRoots []*InfoHashRoot
 	var zeroUA common.UAHandle
 	for _, root := range roots {
 		root.mu.Lock()
+		if root.deleted {
+			root.mu.Unlock()
+			continue
+		}
 		if disableUA && root.uas != nil {
 			root.uas = nil
 		}
@@ -45,7 +49,7 @@ func (m *Manager) Clean() int64 {
 		}
 		if len(root.peers) == 0 {
 			root.uas = nil
-			emptyHashes = append(emptyHashes, root.infoHash)
+			emptyRoots = append(emptyRoots, root)
 		} else if cap(root.peers) > 64 && len(root.peers)*4 < cap(root.peers) {
 			shrunk := make([]common.Peer, len(root.peers))
 			copy(shrunk, root.peers)
@@ -71,19 +75,19 @@ func (m *Manager) Clean() int64 {
 		root.mu.Unlock()
 	}
 
-	if len(emptyHashes) > 0 {
+	if len(emptyRoots) > 0 {
 		m.mu.Lock()
-		for _, ih := range emptyHashes {
-			r, ok := m.infoHashMap[ih]
-			if !ok {
+		for _, target := range emptyRoots {
+			r, ok := m.infoHashMap[target.infoHash]
+			if !ok || r != target {
 				continue
 			}
 			r.mu.Lock()
-			isEmpty := len(r.peers) == 0
-			r.mu.Unlock()
-			if isEmpty {
-				delete(m.infoHashMap, ih)
+			if len(r.peers) == 0 {
+				r.deleted = true
+				delete(m.infoHashMap, target.infoHash)
 			}
+			r.mu.Unlock()
 		}
 		m.mu.Unlock()
 	}

@@ -296,3 +296,177 @@ func BenchmarkHandleAnnouncePeer(b *testing.B) {
 		}
 	}
 }
+
+func TestManager_CleanDetachedRootRetry(t *testing.T) {
+	setupTestConfig(600, 1000)
+	ctx := context.Background()
+	m := NewLocalManger()
+	ih := "detach-ih-0000000001"
+	now := time.Now()
+
+	// Directly confirm deleted roots reject tryStore and tryAnnounce.
+	m.DirectStore(ih, makePeer("detach-seed-00000001", "8.8.8.8", 100, common.PeerEvent_Started, now))
+	oldRoot, ok := m.getRoot(common.ToInfoHash(ih))
+	require.True(t, ok)
+	require.NoError(t, m.DeleteInfoHash(ctx, ih))
+	assert.False(t, oldRoot.tryStore(makePeer("detach-miss-00000002", "8.8.8.8", 100, common.PeerEvent_Started, now), common.UAHandle{}))
+	resp, ok := oldRoot.tryAnnounce(makePeer("detach-miss-00000003", "8.8.8.8", 100, common.PeerEvent_Started, now), common.UAHandle{}, 10, 100, 0)
+	assert.Nil(t, resp)
+	assert.False(t, ok)
+
+	// Tight concurrent Clean + HandleAnnouncePeer + DirectStoreWithUA must not strand peers on detached roots.
+	stopClean := make(chan struct{})
+	var cleanWG sync.WaitGroup
+	cleanWG.Add(1)
+	go func() {
+		defer cleanWG.Done()
+		for {
+			select {
+			case <-stopClean:
+				return
+			default:
+				m.Clean()
+			}
+		}
+	}()
+
+	const writers = 4
+	const perWriter = 50
+	expected := make(map[string]struct{}, writers*perWriter*2)
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	for w := 0; w < writers; w++ {
+		wg.Add(1)
+		go func(wid int) {
+			defer wg.Done()
+			for i := 0; i < perWriter; i++ {
+				targetIH := fmt.Sprintf("retry-ih-%02d-%08d", wid, i%5)
+				annPID := fmt.Sprintf("ann-%02d-%013d", wid, i)
+				storePID := fmt.Sprintf("str-%02d-%013d", wid, i)
+				_, err := m.HandleAnnouncePeer(ctx, &model.AnnounceRequest{
+					HttpAnnounceRequest: model.HttpAnnounceRequest{
+						InfoHash: targetIH,
+						PeerID:   annPID,
+						IP:       "8.8.8.8",
+						ClientIP: net.ParseIP("8.8.8.8"),
+						Port:     6881,
+						Left:     100,
+						Event:    "started",
+						NumWant:  10,
+						Type:     model.PeerTypeBittorrent,
+					},
+					Source: model.SourceHTTP,
+				})
+				if err != nil {
+					t.Errorf("HandleAnnouncePeer error: %v", err)
+					return
+				}
+				m.DirectStoreWithUA(targetIH, makePeer(storePID, "8.8.4.4", 100, common.PeerEvent_Started, now), "TestUA/1.0")
+				mu.Lock()
+				expected[targetIH+"|"+annPID] = struct{}{}
+				expected[targetIH+"|"+storePID] = struct{}{}
+				mu.Unlock()
+				// Force an empty root candidate to be scanned quickly by Clean().
+				if root, ok := m.getRoot(common.ToInfoHash(targetIH)); ok {
+					root.mu.Lock()
+					root.lastClean = 0
+					root.mu.Unlock()
+				}
+			}
+		}(w)
+	}
+	wg.Wait()
+	close(stopClean)
+	cleanWG.Wait()
+
+	for key := range expected {
+		targetIH := key[:20]
+		pid := key[21:]
+		peers, err := m.GetPeers(ctx, targetIH)
+		require.NoError(t, err)
+		found := false
+		for _, p := range peers {
+			if p.IDString() == pid {
+				found = true
+				break
+			}
+		}
+		assert.True(t, found, "peer %s missing from info_hash %s", pid, targetIH)
+	}
+}
+
+func TestManager_RejectInvalidKeyLengths(t *testing.T) {
+	setupTestConfig(600, 100)
+	ctx := context.Background()
+	m := NewLocalManger()
+	validIH := "valid-ih-00000000001"
+	validPID := "valid-pid-0000000001"
+
+	_, err := m.HandleAnnouncePeer(ctx, &model.AnnounceRequest{
+		HttpAnnounceRequest: model.HttpAnnounceRequest{
+			InfoHash: validIH,
+			PeerID:   validPID,
+			IP:       "8.8.8.8",
+			ClientIP: net.ParseIP("8.8.8.8"),
+			Port:     6881,
+			Left:     100,
+			Event:    "started",
+			NumWant:  10,
+			Type:     model.PeerTypeBittorrent,
+		},
+		Source: model.SourceHTTP,
+	})
+	require.NoError(t, err)
+
+	for _, badIH := range []string{"", "short", validIH + "x"} {
+		_, err = m.HandleAnnouncePeer(ctx, &model.AnnounceRequest{
+			HttpAnnounceRequest: model.HttpAnnounceRequest{
+				InfoHash: badIH,
+				PeerID:   validPID,
+				IP:       "8.8.8.8",
+				ClientIP: net.ParseIP("8.8.8.8"),
+				Port:     6881,
+				Left:     100,
+				Event:    "started",
+				NumWant:  10,
+				Type:     model.PeerTypeBittorrent,
+			},
+			Source: model.SourceHTTP,
+		})
+		assert.ErrorIs(t, err, common.ErrInvalidInfoHash)
+
+		_, err = m.Scrape(ctx, badIH)
+		assert.ErrorIs(t, err, common.ErrInvalidInfoHash)
+
+		_, err = m.GetPeers(ctx, badIH)
+		assert.ErrorIs(t, err, common.ErrInvalidInfoHash)
+
+		assert.ErrorIs(t, m.DeleteInfoHash(ctx, badIH), common.ErrInvalidInfoHash)
+		assert.ErrorIs(t, m.BanInfoHash(ctx, badIH), common.ErrInvalidInfoHash)
+	}
+
+	for _, badPID := range []string{"", "short", validPID + "x"} {
+		_, err = m.HandleAnnouncePeer(ctx, &model.AnnounceRequest{
+			HttpAnnounceRequest: model.HttpAnnounceRequest{
+				InfoHash: validIH,
+				PeerID:   badPID,
+				IP:       "8.8.8.8",
+				ClientIP: net.ParseIP("8.8.8.8"),
+				Port:     6881,
+				Left:     100,
+				Event:    "stopped",
+				NumWant:  10,
+				Type:     model.PeerTypeBittorrent,
+			},
+			Source: model.SourceHTTP,
+		})
+		assert.ErrorIs(t, err, common.ErrInvalidPeerID)
+		assert.ErrorIs(t, m.BanPeer(ctx, badPID), common.ErrInvalidPeerID)
+	}
+
+	// Ensure invalid-length mutations did not affect the existing valid swarm or peer.
+	peers, err := m.GetPeers(ctx, validIH)
+	require.NoError(t, err)
+	require.Len(t, peers, 1)
+	assert.Equal(t, validPID, peers[0].IDString())
+}

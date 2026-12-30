@@ -2,6 +2,7 @@ package local
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"time"
 
@@ -20,6 +21,7 @@ type InfoHashRoot struct {
 	evictCursor int32                    // ring-buffer eviction cursor
 	lastClean   int64                    // unix seconds
 	scrape      common.ScrapeCounter
+	deleted     bool
 }
 
 func NewInfoHashRoot(infoHash common.InfoHash) *InfoHashRoot {
@@ -94,17 +96,26 @@ func (i *InfoHashRoot) appendUALocked(ua common.UAHandle) {
 }
 
 func (i *InfoHashRoot) Store(peer common.Peer, ua common.UAHandle) {
+	i.tryStore(peer, ua)
+}
+
+func (i *InfoHashRoot) tryStore(peer common.Peer, ua common.UAHandle) bool {
 	i.mu.Lock()
+	if i.deleted {
+		i.mu.Unlock()
+		return false
+	}
 	if pos, ok := i.idx[peer.ID]; ok {
 		old := i.peers[pos]
 		i.scrape.Update(old.LeftForScrape(), old.Event, peer.LeftForScrape(), peer.Event)
 		i.peers[pos] = peer
 		i.setUALocked(int(pos), ua)
 		i.mu.Unlock()
-		return
+		return true
 	}
 	i.insertLocked(peer, ua, 0)
 	i.mu.Unlock()
+	return true
 }
 
 func (i *InfoHashRoot) removeAtLocked(pos int32) common.Peer {
@@ -150,10 +161,19 @@ func (i *InfoHashRoot) insertLocked(peer common.Peer, ua common.UAHandle, maxPee
 }
 
 func (i *InfoHashRoot) Announce(peer common.Peer, ua common.UAHandle, numWant int, maxPeers int, expireBefore uint32) []common.Peer {
+	resp, _ := i.tryAnnounce(peer, ua, numWant, maxPeers, expireBefore)
+	return resp
+}
+
+func (i *InfoHashRoot) tryAnnounce(peer common.Peer, ua common.UAHandle, numWant int, maxPeers int, expireBefore uint32) ([]common.Peer, bool) {
 	var zeroUA common.UAHandle
 	disableUA := common.DisableSaveUA()
 
 	i.mu.Lock()
+	if i.deleted {
+		i.mu.Unlock()
+		return nil, false
+	}
 	if pos, ok := i.idx[peer.ID]; ok {
 		old := i.peers[pos]
 		i.scrape.Update(old.LeftForScrape(), old.Event, peer.LeftForScrape(), peer.Event)
@@ -181,7 +201,7 @@ func (i *InfoHashRoot) Announce(peer common.Peer, ua common.UAHandle, numWant in
 	n := len(i.peers)
 	if numWant <= 0 || n == 0 {
 		i.mu.Unlock()
-		return nil
+		return nil, true
 	}
 
 	resp := make([]common.Peer, 0, min(n, numWant))
@@ -201,7 +221,7 @@ func (i *InfoHashRoot) Announce(peer common.Peer, ua common.UAHandle, numWant in
 		resp = append(resp, p)
 	}
 	i.mu.Unlock()
-	return resp
+	return resp, true
 }
 
 func (i *InfoHashRoot) SnapshotPeers() []common.Peer {
@@ -280,7 +300,29 @@ func (m *Manager) getOrCreateRoot(ih common.InfoHash) (*InfoHashRoot, bool) {
 	return root, ok
 }
 
+func (m *Manager) deleteRoot(ih common.InfoHash) {
+	m.mu.Lock()
+	if r, ok := m.infoHashMap[ih]; ok {
+		r.mu.Lock()
+		r.deleted = true
+		delete(m.infoHashMap, ih)
+		r.mu.Unlock()
+	}
+	m.mu.Unlock()
+}
+
 func (m *Manager) HandleAnnouncePeer(_ context.Context, req *model.AnnounceRequest) ([]common.Peer, error) {
+	if req == nil {
+		return nil, errors.New("announce request is nil")
+	}
+	ih, err := common.ParseInfoHash(req.InfoHash)
+	if err != nil {
+		return nil, err
+	}
+	peerKey, err := common.ParsePeerKey(req.PeerID)
+	if err != nil {
+		return nil, err
+	}
 	addr, err := common.ResolvePeerAddr(req.IP, req.IPv4, req.IPv6, req.ClientIP, common.UseAnnounceIP())
 	if err != nil {
 		return nil, err
@@ -288,7 +330,7 @@ func (m *Manager) HandleAnnouncePeer(_ context.Context, req *model.AnnounceReque
 
 	now := time.Now().Unix()
 	peer := common.NewPeer(
-		common.ToPeerKey(req.PeerID),
+		peerKey,
 		addr,
 		uint16(req.Port),
 		req.Left == 0,
@@ -301,7 +343,6 @@ func (m *Manager) HandleAnnouncePeer(_ context.Context, req *model.AnnounceReque
 		ua = common.MakeUA(req.UserAgent)
 	}
 
-	ih := common.ToInfoHash(req.InfoHash)
 	if peer.Event == common.PeerEvent_Stopped {
 		if root, ok := m.getRoot(ih); ok {
 			root.Delete(peer.ID)
@@ -316,23 +357,43 @@ func (m *Manager) HandleAnnouncePeer(_ context.Context, req *model.AnnounceReque
 		ttl = config.AppConfig.Tracker.TTL
 	}
 
-	root, existed := m.getOrCreateRoot(ih)
-	if !existed {
-		if peer.IsConnectable() {
-			root.Announce(peer, ua, 0, maxPeers, 0)
-		}
-		return nil, nil
-	}
-
 	var expireBefore uint32
 	if ttl > 0 && now > ttl {
 		expireBefore = uint32(now - ttl)
 	}
-	return root.Announce(peer, ua, req.NumWant, maxPeers, expireBefore), nil
+
+	if !peer.IsConnectable() {
+		for {
+			root, ok := m.getRoot(ih)
+			if !ok {
+				return nil, nil
+			}
+			if resp, ok := root.tryAnnounce(peer, ua, req.NumWant, maxPeers, expireBefore); ok {
+				return resp, nil
+			}
+		}
+	}
+
+	for {
+		root, existed := m.getOrCreateRoot(ih)
+		if !existed {
+			if _, ok := root.tryAnnounce(peer, ua, 0, maxPeers, 0); ok {
+				return nil, nil
+			}
+			continue
+		}
+		if resp, ok := root.tryAnnounce(peer, ua, req.NumWant, maxPeers, expireBefore); ok {
+			return resp, nil
+		}
+	}
 }
 
 func (m *Manager) Scrape(_ context.Context, infoHash string) (*model.ScrapeFile, error) {
-	root, ok := m.getRoot(common.ToInfoHash(infoHash))
+	ih, err := common.ParseInfoHash(infoHash)
+	if err != nil {
+		return nil, err
+	}
+	root, ok := m.getRoot(ih)
 	if !ok {
 		return &model.ScrapeFile{
 			Complete:   0,
@@ -389,13 +450,20 @@ func (m *Manager) DirectStore(infoHash string, peer common.Peer) {
 
 // DirectStoreWithUA stores a peer and optional User-Agent without connectable or eviction checks.
 func (m *Manager) DirectStoreWithUA(infoHash string, peer common.Peer, ua string) {
+	ih, err := common.ParseInfoHash(infoHash)
+	if err != nil {
+		return
+	}
 	var uaHandle common.UAHandle
 	if !common.DisableSaveUA() && ua != "" {
 		uaHandle = common.MakeUA(ua)
 	}
-	ih := common.ToInfoHash(infoHash)
-	root, _ := m.getOrCreateRoot(ih)
-	root.Store(peer, uaHandle)
+	for {
+		root, _ := m.getOrCreateRoot(ih)
+		if root.tryStore(peer, uaHandle) {
+			return
+		}
+	}
 }
 
 func (m *Manager) StoreToPersist() {
@@ -407,14 +475,19 @@ func (m *Manager) LoadFromPersist() {
 }
 
 func (m *Manager) BanInfoHash(_ context.Context, infoHash string) error {
+	ih, err := common.ParseInfoHash(infoHash)
+	if err != nil {
+		return err
+	}
 	// ban process in the mux, we just delete at here
-	m.mu.Lock()
-	delete(m.infoHashMap, common.ToInfoHash(infoHash))
-	m.mu.Unlock()
+	m.deleteRoot(ih)
 	return nil
 }
 
-func (m *Manager) BanPeer(_ context.Context, _ string) error {
+func (m *Manager) BanPeer(_ context.Context, peerID string) error {
+	if _, err := common.ParsePeerKey(peerID); err != nil {
+		return err
+	}
 	// do nothing, let its ttl end
 	return nil
 }
@@ -428,7 +501,11 @@ func (m *Manager) ClearBanPeer() {
 }
 
 func (m *Manager) GetPeers(_ context.Context, infoHash string) ([]common.PeerDetail, error) {
-	root, ok := m.getRoot(common.ToInfoHash(infoHash))
+	ih, err := common.ParseInfoHash(infoHash)
+	if err != nil {
+		return nil, err
+	}
+	root, ok := m.getRoot(ih)
 	if !ok {
 		return []common.PeerDetail{}, nil
 	}
@@ -436,8 +513,10 @@ func (m *Manager) GetPeers(_ context.Context, infoHash string) ([]common.PeerDet
 }
 
 func (m *Manager) DeleteInfoHash(_ context.Context, infoHash string) error {
-	m.mu.Lock()
-	delete(m.infoHashMap, common.ToInfoHash(infoHash))
-	m.mu.Unlock()
+	ih, err := common.ParseInfoHash(infoHash)
+	if err != nil {
+		return err
+	}
+	m.deleteRoot(ih)
 	return nil
 }

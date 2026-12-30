@@ -18,7 +18,11 @@ const (
 	PeerFlagValidAddr uint8 = 1 << 2
 )
 
-var errInvalidAddress = errors.New("invalid address")
+var (
+	errInvalidAddress  = errors.New("invalid address")
+	ErrInvalidPeerID   = errors.New("invalid peer_id length")
+	ErrInvalidInfoHash = errors.New("invalid info_hash length")
+)
 
 // PeerKey is a fixed-size, pointer-free 20-byte BitTorrent peer_id.
 type PeerKey [20]byte
@@ -26,16 +30,38 @@ type PeerKey [20]byte
 // InfoHash is a fixed-size, pointer-free 20-byte BitTorrent info_hash.
 type InfoHash [20]byte
 
+// ToPeerKey converts s into a PeerKey by copying up to 20 bytes without length validation.
+// Boundary inputs must use ParsePeerKey instead.
 func ToPeerKey(s string) PeerKey {
 	var k PeerKey
 	copy(k[:], s)
 	return k
 }
 
+// ToInfoHash converts s into an InfoHash by copying up to 20 bytes without length validation.
+// Boundary inputs must use ParseInfoHash instead.
 func ToInfoHash(s string) InfoHash {
 	var h InfoHash
 	copy(h[:], s)
 	return h
+}
+
+func ParsePeerKey(s string) (PeerKey, error) {
+	if len(s) != len(PeerKey{}) {
+		return PeerKey{}, ErrInvalidPeerID
+	}
+	var k PeerKey
+	copy(k[:], s)
+	return k, nil
+}
+
+func ParseInfoHash(s string) (InfoHash, error) {
+	if len(s) != len(InfoHash{}) {
+		return InfoHash{}, ErrInvalidInfoHash
+	}
+	var h InfoHash
+	copy(h[:], s)
+	return h, nil
 }
 
 // Peer is a pointer-free, 48-byte value record stored in contiguous noscan slices.

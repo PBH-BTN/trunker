@@ -115,6 +115,10 @@ func (m *MuxLocalManager) LoadFromPersist() {
 					logger.Errorf("Failed to decode peer:%s", err.Error())
 					break
 				}
+				if pbStruct.Peer == nil || len(pbStruct.InfoHash) != len(common.InfoHash{}) || len(pbStruct.Peer.Id) != len(common.PeerKey{}) {
+					logger.Warnf("skip invalid persisted peer entry: infoHashLen=%d hasPeer=%v", len(pbStruct.InfoHash), pbStruct.Peer != nil)
+					continue
+				}
 				lastSeen := time.Unix(pbStruct.Peer.LastSeen, 0)
 				if lastSeen.Add(time.Duration(config.AppConfig.Tracker.TTL) * time.Second).Before(now) {
 					expired.Add(1)

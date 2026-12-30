@@ -206,3 +206,23 @@ func TestToModelAndMarshalJSON(t *testing.T) {
 	require.NoError(t, json.Unmarshal(raw, &decoded))
 	assert.Equal(t, "Transmission/4.0.5", decoded["userAgent"])
 }
+
+func TestParsePeerKeyAndInfoHash(t *testing.T) {
+	valid := "01234567890123456789"
+
+	pk, err := ParsePeerKey(valid)
+	require.NoError(t, err)
+	assert.Equal(t, valid, string(pk[:]))
+
+	ih, err := ParseInfoHash(valid)
+	require.NoError(t, err)
+	assert.Equal(t, valid, string(ih[:]))
+
+	for _, bad := range []string{"", "short", valid + "x"} {
+		_, err = ParsePeerKey(bad)
+		assert.ErrorIs(t, err, ErrInvalidPeerID)
+
+		_, err = ParseInfoHash(bad)
+		assert.ErrorIs(t, err, ErrInvalidInfoHash)
+	}
+}
