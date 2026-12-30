@@ -15,11 +15,11 @@ require (
 	github.com/cloudwego/hertz v0.10.6
 	github.com/cloudwego/kitex v0.17.0
 	github.com/cristalhq/bencode v0.4.0
+	github.com/dchest/siphash v1.2.3
 	github.com/gofrs/flock v0.13.2
 	github.com/hertz-contrib/limiter v0.0.0-20221008063035-ad27db7cc386
 	github.com/hertz-contrib/monitor-prometheus v0.1.3
 	github.com/hertz-contrib/websocket v0.2.0
-	github.com/hitoshi44/go-uid64 v0.2.0
 	github.com/lestrrat-go/choose v0.0.0-20220106133416-f26c14db9cd7
 	github.com/libp2p/go-buffer-pool v0.1.0
 	github.com/panjf2000/gnet/v2 v2.10.1

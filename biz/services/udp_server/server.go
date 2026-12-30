@@ -2,6 +2,7 @@ package udp_server
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/binary"
 	"errors"
 	"net"
@@ -9,24 +10,17 @@ import (
 	"time"
 
 	"github.com/PBH-BTN/trunker/service/metrics"
-	"github.com/PBH-BTN/trunker/utils/collections/mapx"
 	"github.com/cloudwego/hertz/pkg/common/hlog"
-	"github.com/hitoshi44/go-uid64"
 	"github.com/panjf2000/gnet/v2"
 )
-
-type connection struct {
-	id         uint64
-	remoteAddr net.Addr
-	time       time.Time
-}
 
 type UDPServer struct {
 	gnet.BuiltinEventEngine
 
-	eng            gnet.Engine
-	id             *uid64.Generator
-	connectionList mapx.Map[uint64, *connection]
+	eng          gnet.Engine
+	connSecretK0 uint64       // immutable per-process SipHash-2-4 secret key half (k0)
+	connSecretK1 uint64       // immutable per-process SipHash-2-4 secret key half (k1)
+	nowUnix      func() int64 // optional test clock; nil uses time.Now().Unix()
 }
 
 func (s *UDPServer) OnBoot(eng gnet.Engine) (action gnet.Action) {
@@ -34,19 +28,19 @@ func (s *UDPServer) OnBoot(eng gnet.Engine) (action gnet.Action) {
 	return gnet.None
 }
 
-func (s *UDPServer) OnTick() (delay time.Duration, action gnet.Action) {
-	go s.cleanConnection()
-	return time.Minute * 2, gnet.None
+// NewUDPServer initializes a UDPServer with a fresh CSPRNG 128-bit SipHash-2-4 secret
+// so stateless BEP 15 connection IDs cannot be forged by off-path spoofers.
+func NewUDPServer() *UDPServer {
+	var key [16]byte
+	if _, err := rand.Read(key[:]); err != nil {
+		panic("failed to generate UDP connection secret: " + err.Error())
+	}
+	return &UDPServer{
+		connSecretK0: binary.LittleEndian.Uint64(key[0:8]),
+		connSecretK1: binary.LittleEndian.Uint64(key[8:16]),
+	}
 }
 
-func NewUDPServer() *UDPServer {
-	generator, _ := uid64.NewGenerator(0)
-	s := &UDPServer{
-		id:             generator,
-		connectionList: mapx.NewSyncMap[uint64, *connection](),
-	}
-	return s
-}
 var errInvalidRequest = errors.New("invalid request")
 
 func classifyUDPError(err error) metrics.UDPErrorReason {
@@ -94,40 +88,42 @@ func (s *UDPServer) handleRequest(ctx context.Context, conn gnet.Conn) (metrics.
 	action := binary.BigEndian.Uint32(headerBuf[8:12])
 	transactionID := binary.BigEndian.Uint32(headerBuf[12:16])
 	if connectionID == ProtocolID && action == ActionConnect {
-		if err := s.handleConnection(ctx, conn.RemoteAddr(), transactionID, conn); err != nil {
+		if err := s.handleConnection(conn.RemoteAddr(), transactionID, conn); err != nil {
 			hlog.CtxErrorf(ctx, "failed to handle connection:%s", err.Error())
 			return metrics.UDPActionConnect, err
 		}
 		return metrics.UDPActionConnect, nil
 	}
 
-	if c, ok := s.connectionList.Load(connectionID); ok {
-		if c.remoteAddr.String() != conn.RemoteAddr().String() {
-			responseError(conn, transactionID, errors.New("connection mismatch"))
-			return metrics.UDPActionUnknown, nil
-		}
-		var (
-			udpAction metrics.UDPAction
-			reqErr    error
-		)
-		switch action {
-		case ActionAnnounce:
-			udpAction = metrics.UDPActionAnnounce
-			reqErr = s.handleAnnounce(ctx, conn.RemoteAddr().(*net.UDPAddr), transactionID, conn, headerBuf[16:])
-		case ActionScrape:
-			udpAction = metrics.UDPActionScrape
-			reqErr = s.handleScrape(ctx, transactionID, conn, headerBuf[16:])
-		default:
-			udpAction = metrics.UDPActionUnknown
-			reqErr = errors.New("invalid action")
-		}
-		if reqErr != nil {
-			responseError(conn, transactionID, reqErr)
-		}
-		return udpAction, nil
-	} else {
+	// Stateless validation cannot distinguish expired, forged, or IP/port-mismatched IDs;
+	// reply uniformly with "connection expired" so clients re-run the connect handshake.
+	if !s.validateConnectionID(connectionID, conn.RemoteAddr()) {
 		responseError(conn, transactionID, errors.New("connection expired"))
 		return metrics.UDPActionUnknown, nil
 	}
 
+	var (
+		udpAction metrics.UDPAction
+		reqErr    error
+	)
+	switch action {
+	case ActionAnnounce:
+		udpAction = metrics.UDPActionAnnounce
+		remoteUDP, ok := conn.RemoteAddr().(*net.UDPAddr)
+		if !ok {
+			reqErr = errInvalidRequest
+		} else {
+			reqErr = s.handleAnnounce(ctx, remoteUDP, transactionID, conn, headerBuf[16:])
+		}
+	case ActionScrape:
+		udpAction = metrics.UDPActionScrape
+		reqErr = s.handleScrape(ctx, transactionID, conn, headerBuf[16:])
+	default:
+		udpAction = metrics.UDPActionUnknown
+		reqErr = errors.New("invalid action")
+	}
+	if reqErr != nil {
+		responseError(conn, transactionID, reqErr)
+	}
+	return udpAction, nil
 }
