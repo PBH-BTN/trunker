@@ -12,51 +12,29 @@ import (
 
 var AppConfig *Config
 
-type databaseConfig struct {
-	Database string `yaml:"database" json:"database"`
-	Host     string `yaml:"host" json:"host"`
-	Port     int    `yaml:"port" json:"port"`
-	Pass     string `yaml:"pass" json:"pass"`
-	User     string `yaml:"user" json:"user"`
-}
-
-type RocketMqConfig struct {
-	Topic    string `yaml:"topic" json:"topic"`
-	Endpoint string `yaml:"endpoint" json:"endpoint"`
-}
-
-type RedisConfig struct {
-	Enable  bool   `yaml:"enable" json:"enable"`
-	Network string `yaml:"network" json:"network"`
-	Addr    string `yaml:"addr" json:"addr"`
-}
-
 type runningMode string
 
 const (
 	RunningModeMemory runningMode = "memory"
-	RunningModeDB     runningMode = "db"
 	RunningModeRPC    runningMode = "rpc"
 )
 
 type TrackerConfig struct {
-	Database            databaseConfig `yaml:"database" json:"database"`
-	Memory              memoryConfig   `yaml:"memory" json:"memory"`
-	UDPServer           udpConfig      `yaml:"udpServer" json:"udpServer"`
-	WSServer            wsConfig       `yaml:"wsServer" json:"wsServer"`
-	Mode                runningMode    `yaml:"mode" json:"mode"`
-	RPC                 rpcConfig      `yaml:"rpc" json:"rpc"`
-	XDP                 xdpConfig      `yaml:"xdp" json:"xdp"`
-	HostPorts           string         `yaml:"hostPorts" json:"hostPorts"`
-	MetricsHostPorts    string         `yaml:"metricsHostPorts" json:"metricsHostPorts"`
-	TTL                 int64          `yaml:"ttl" json:"ttl"`
-	IntervalTask        int64          `yaml:"intervalTask" json:"intervalTask"`
-	UseUnixSocket       bool           `yaml:"useUnixSocket" json:"useUnixSocket"`
-	UseAnnounceIP       bool           `yaml:"useAnnounceIP" json:"useAnnounceIP"` // allow peer to announce it external ip
-	EnableEventProducer bool           `yaml:"enableEventProducer" json:"enableEventProducer"`
-	EnableMetrics       bool           `yaml:"enableMetrics" json:"enableMetrics"`
-	TrackerId           string         `yaml:"trackerId" json:"trackerId"`
-	DebugPort           int64          `yaml:"debugPort" json:"debugPort"`
+	Memory           memoryConfig `yaml:"memory" json:"memory"`
+	UDPServer        udpConfig    `yaml:"udpServer" json:"udpServer"`
+	WSServer         wsConfig     `yaml:"wsServer" json:"wsServer"`
+	Mode             runningMode  `yaml:"mode" json:"mode"`
+	RPC              rpcConfig    `yaml:"rpc" json:"rpc"`
+	XDP              xdpConfig    `yaml:"xdp" json:"xdp"`
+	HostPorts        string       `yaml:"hostPorts" json:"hostPorts"`
+	MetricsHostPorts string       `yaml:"metricsHostPorts" json:"metricsHostPorts"`
+	TTL              int64        `yaml:"ttl" json:"ttl"`
+	IntervalTask     int64        `yaml:"intervalTask" json:"intervalTask"`
+	UseUnixSocket    bool         `yaml:"useUnixSocket" json:"useUnixSocket"`
+	UseAnnounceIP    bool         `yaml:"useAnnounceIP" json:"useAnnounceIP"` // allow peer to announce it external ip
+	EnableMetrics    bool         `yaml:"enableMetrics" json:"enableMetrics"`
+	TrackerId        string       `yaml:"trackerId" json:"trackerId"`
+	DebugPort        int64        `yaml:"debugPort" json:"debugPort"`
 }
 
 type wsConfig struct {
@@ -91,9 +69,7 @@ type xdpConfig struct {
 }
 
 type Config struct {
-	Cache    RedisConfig    `yaml:"cache" json:"cache"`
-	Tracker  TrackerConfig  `yaml:"tracker" json:"tracker"`
-	RocketMq RocketMqConfig `yaml:"rocketmq" json:"rocketmq"`
+	Tracker TrackerConfig `yaml:"tracker" json:"tracker"`
 }
 
 func injectDefaultValue(conf *Config) {
