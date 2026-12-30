@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"net/netip"
 	"testing"
 	"time"
 
@@ -22,35 +23,16 @@ func setupTestConfig(ttl int64, maxPeers int) {
 	config.AppConfig = cfg
 }
 
-func makePeer(id string, ip string, left uint64, event common.PeerEvent, lastSeen time.Time) *common.Peer {
-	return &common.Peer{
-		ID:       id,
-		IP:       net.ParseIP(ip),
-		ClientIP: net.ParseIP(ip),
-		Port:     6881,
-		Left:     left,
-		Event:    event,
-		Type:     model.PeerTypeBittorrent,
-		Source:   model.SourceHTTP,
-		LastSeen: lastSeen,
-	}
-}
-
-func waitForScrape(t *testing.T, m *Manager, infoHash string, want model.ScrapeFile) {
-	t.Helper()
-	ctx := context.Background()
-	deadline := time.Now().Add(time.Second)
-	var got *model.ScrapeFile
-	for time.Now().Before(deadline) {
-		var err error
-		got, err = m.Scrape(ctx, infoHash)
-		require.NoError(t, err)
-		if *got == want {
-			return
-		}
-		time.Sleep(time.Millisecond)
-	}
-	assert.Equal(t, want, *got)
+func makePeer(id string, ip string, left uint64, event common.PeerEvent, lastSeen time.Time) common.Peer {
+	return common.NewPeer(
+		common.ToPeerKey(id),
+		netip.MustParseAddr(ip),
+		6881,
+		left == 0,
+		event,
+		model.SourceHTTP,
+		uint32(lastSeen.Unix()),
+	)
 }
 
 func TestScrape_IncrementalCounters(t *testing.T) {
@@ -95,7 +77,7 @@ func TestScrape_IncrementalCounters(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, model.ScrapeFile{Complete: 3, Incomplete: 1, Downloaded: 2, Seeder: 2}, *got)
 
-	// Transition leecher -> seeder via HandleAnnouncePeer (async update)
+	// Transition leecher -> seeder via HandleAnnouncePeer (synchronous update)
 	_, err = m.HandleAnnouncePeer(ctx, &model.AnnounceRequest{
 		HttpAnnounceRequest: model.HttpAnnounceRequest{
 			InfoHash: ih,
@@ -111,7 +93,9 @@ func TestScrape_IncrementalCounters(t *testing.T) {
 		Source: model.SourceHTTP,
 	})
 	require.NoError(t, err)
-	waitForScrape(t, m, ih, model.ScrapeFile{Complete: 4, Incomplete: 0, Downloaded: 3, Seeder: 3})
+	got, err = m.Scrape(ctx, ih)
+	require.NoError(t, err)
+	assert.Equal(t, model.ScrapeFile{Complete: 4, Incomplete: 0, Downloaded: 3, Seeder: 3}, *got)
 
 	// Stop a peer via HandleAnnouncePeer
 	_, err = m.HandleAnnouncePeer(ctx, &model.AnnounceRequest{
@@ -146,9 +130,11 @@ func TestScrape_CleanRemovesExpired(t *testing.T) {
 	m.DirectStore(ih, makePeer("expired-seeder--0002", "2.2.2.2", 0, common.PeerEvent_Started, old))
 	m.DirectStore(ih, makePeer("active-seeder---0003", "2.2.2.3", 0, common.PeerEvent_Started, now))
 
-	root, ok := m.infoHashMap.Load(ih)
+	root, ok := m.getRoot(common.ToInfoHash(ih))
 	require.True(t, ok)
-	root.lastClean = old
+	root.mu.Lock()
+	root.lastClean = old.Unix()
+	root.mu.Unlock()
 
 	cleaned := m.Clean()
 	assert.Equal(t, int64(2), cleaned)
@@ -158,56 +144,59 @@ func TestScrape_CleanRemovesExpired(t *testing.T) {
 	assert.Equal(t, model.ScrapeFile{Complete: 1, Incomplete: 0, Downloaded: 1, Seeder: 1}, *got)
 }
 
-func TestScrape_ThreeMapEviction(t *testing.T) {
-	setupTestConfig(600, 4) // rotate threshold is 4/2 = 2
+func TestScrape_MaxPeersEviction(t *testing.T) {
+	setupTestConfig(600, 4)
 	ctx := context.Background()
 	m := NewLocalManger()
 	ih := "bbbbbbbbbbbbbbbbbbbb"
-	now := time.Now()
 
-	// Fill map 0 with 3 leechers
-	for i := 0; i < 3; i++ {
-		m.DirectStore(ih, makePeer(fmt.Sprintf("m0-peer-%012d", i), "3.3.3.1", 100, common.PeerEvent_Started, now))
-	}
-	got, err := m.Scrape(ctx, ih)
-	require.NoError(t, err)
-	assert.Equal(t, model.ScrapeFile{Incomplete: 3}, *got)
-
-	// Trigger rotation from 0 -> 1 (evicts empty map 2) using non-connectable loopback IP
-	nonConnReq := func(id string) *model.AnnounceRequest {
-		return &model.AnnounceRequest{
+	announce := func(id, ip string, left int64, event string) {
+		_, err := m.HandleAnnouncePeer(ctx, &model.AnnounceRequest{
 			HttpAnnounceRequest: model.HttpAnnounceRequest{
 				InfoHash: ih,
 				PeerID:   id,
-				IP:       "127.0.0.1",
-				ClientIP: net.ParseIP("127.0.0.1"),
+				IP:       ip,
+				ClientIP: net.ParseIP(ip),
 				Port:     6881,
-				Left:     100,
-				Event:    "started",
+				Left:     left,
+				Event:    event,
 				NumWant:  10,
 				Type:     model.PeerTypeBittorrent,
 			},
 			Source: model.SourceHTTP,
-		}
+		})
+		require.NoError(t, err)
 	}
-	_, err = m.HandleAnnouncePeer(ctx, nonConnReq("rot-peer-00000000001"))
-	require.NoError(t, err)
 
-	// Fill map 1 with 3 seeders
-	for i := 0; i < 3; i++ {
-		m.DirectStore(ih, makePeer(fmt.Sprintf("m1-peer-%012d", i), "3.3.3.2", 0, common.PeerEvent_Started, now))
+	// Fill swarm to cap with 4 leechers
+	for i := 0; i < 4; i++ {
+		announce(fmt.Sprintf("leecher-%012d", i), "3.3.3.1", 100, "started")
 	}
+	got, err := m.Scrape(ctx, ih)
+	require.NoError(t, err)
+	assert.Equal(t, model.ScrapeFile{Incomplete: 4}, *got)
+
+	// Announce 2 seeders -> evicts first 2 leechers in ring order
+	announce("seeder--000000000001", "3.3.3.2", 0, "started")
+	announce("seeder--000000000002", "3.3.3.3", 0, "started")
 	got, err = m.Scrape(ctx, ih)
 	require.NoError(t, err)
-	assert.Equal(t, model.ScrapeFile{Complete: 3, Incomplete: 3, Downloaded: 3, Seeder: 3}, *got)
+	assert.Equal(t, model.ScrapeFile{Complete: 2, Incomplete: 2, Downloaded: 2, Seeder: 2}, *got)
 
-	// Trigger rotation from 1 -> 2 (evicts map 0 with the 3 leechers)
-	_, err = m.HandleAnnouncePeer(ctx, nonConnReq("rot-peer-00000000002"))
+	peers, err := m.GetPeers(ctx, ih)
 	require.NoError(t, err)
+	assert.Len(t, peers, 4)
 
+	// Announce 2 more seeders -> evicts remaining 2 leechers
+	announce("seeder--000000000003", "3.3.3.4", 0, "started")
+	announce("seeder--000000000004", "3.3.3.5", 0, "started")
 	got, err = m.Scrape(ctx, ih)
 	require.NoError(t, err)
-	assert.Equal(t, model.ScrapeFile{Complete: 3, Incomplete: 0, Downloaded: 3, Seeder: 3}, *got)
+	assert.Equal(t, model.ScrapeFile{Complete: 4, Incomplete: 0, Downloaded: 4, Seeder: 4}, *got)
+
+	peers, err = m.GetPeers(ctx, ih)
+	require.NoError(t, err)
+	assert.Len(t, peers, 4)
 }
 
 func BenchmarkScrape(b *testing.B) {

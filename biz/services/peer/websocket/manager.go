@@ -7,7 +7,6 @@ import (
 
 	"github.com/PBH-BTN/trunker/biz/config"
 	"github.com/PBH-BTN/trunker/biz/model"
-	"github.com/PBH-BTN/trunker/biz/services/peer/common"
 	"github.com/PBH-BTN/trunker/biz/services/peer/mux_local/ban"
 	"github.com/PBH-BTN/trunker/utils/conv"
 	"github.com/cloudwego/hertz/pkg/common/hlog"
@@ -38,7 +37,7 @@ func (m *WebsocketMuxManager) pickWorker(hashBytes []byte) *manager {
 
 }
 
-func (m *WebsocketMuxManager) HandleAnnouncePeer(ctx context.Context, req *model.AnnounceRequest) ([]*common.Peer, error) {
+func (m *WebsocketMuxManager) HandleAnnouncePeer(ctx context.Context, req *model.AnnounceRequest) ([]*Peer, error) {
 	// process block list
 	if m.ban.Test(ban.BanTypeInfoHash, req.InfoHash) {
 		hlog.CtxInfof(ctx, "info hash %s is banned", req.InfoHash)
@@ -74,6 +73,14 @@ func InitWSMuxLocalManager() {
 func (m *WebsocketMuxManager) AnswerToPeer(ctx context.Context, infoHash string, peerID string, answerBody []byte) error {
 	worker := m.pickWorker(conv.UnsafeStringToBytes(infoHash))
 	return worker.AnswerToPeer(ctx, infoHash, peerID, answerBody)
+}
+
+func (m *WebsocketMuxManager) Clean() int64 {
+	var total int64
+	for _, worker := range m.localList {
+		total += worker.Clean()
+	}
+	return total
 }
 
 func GetWSManager() *WebsocketMuxManager {

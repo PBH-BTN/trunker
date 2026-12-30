@@ -75,7 +75,7 @@ func (m *MuxLocalManager) ClearBanPeer() {
 	m.ban.Clear(ban.BanTypePeerId)
 }
 
-func (m *MuxLocalManager) HandleAnnouncePeer(ctx context.Context, req *model.AnnounceRequest) ([]*common.Peer, error) {
+func (m *MuxLocalManager) HandleAnnouncePeer(ctx context.Context, req *model.AnnounceRequest) ([]common.Peer, error) {
 	// process block list
 	if m.ban.Test(ban.BanTypeInfoHash, req.InfoHash) {
 		hlog.CtxInfof(ctx, "info hash %s is banned", req.InfoHash)
@@ -139,7 +139,7 @@ func (m *MuxLocalManager) GetStatistic(ctx context.Context) (*common.StatisticIn
 	}, nil
 }
 
-func (m *MuxLocalManager) GetPeers(ctx context.Context, infoHash string) ([]*common.Peer, error) {
+func (m *MuxLocalManager) GetPeers(ctx context.Context, infoHash string) ([]common.PeerDetail, error) {
 	worker := m.pickWorker(conv.UnsafeStringToBytes(infoHash))
 	return worker.GetPeers(ctx, infoHash)
 }

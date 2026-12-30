@@ -3,7 +3,10 @@ package main
 import (
 	"log"
 	"net/http"
+	"os"
+	"runtime/debug"
 	"strconv"
+	"strings"
 	"time"
 
 	_ "net/http/pprof"
@@ -22,6 +25,7 @@ import (
 )
 
 func Init() {
+	initGC()
 	config.Init()
 	if config.AppConfig.Tracker.WSServer.Enable {
 		websocket.InitWSMuxLocalManager()
@@ -36,6 +40,45 @@ func Init() {
 		go rpc.StartRPCServer(config.AppConfig.Tracker.RPC.HostPorts)
 	}
 
+}
+
+func initGC() {
+	if os.Getenv("GOGC") == "" {
+		debug.SetGCPercent(300)
+		hlog.Infof("GOGC not set, defaulting to 300")
+	}
+	if os.Getenv("GOMEMLIMIT") == "" {
+		if limit, ok := readCgroupMemoryLimit(); ok {
+			memLimit := limit * 85 / 100
+			debug.SetMemoryLimit(memLimit)
+			hlog.Infof("GOMEMLIMIT not set, defaulting to %d bytes (85%% of cgroup limit %d)", memLimit, limit)
+		}
+	}
+}
+
+func readCgroupMemoryLimit() (int64, bool) {
+	paths := []string{
+		"/sys/fs/cgroup/memory.max",
+		"/sys/fs/cgroup/memory/memory.limit_in_bytes",
+	}
+	for _, p := range paths {
+		data, err := os.ReadFile(p)
+		if err != nil {
+			continue
+		}
+		s := strings.TrimSpace(string(data))
+		if s == "" || s == "max" {
+			continue
+		}
+		v, err := strconv.ParseInt(s, 10, 64)
+		if err != nil {
+			continue
+		}
+		if v >= 64<<20 && v < 1<<50 {
+			return v, true
+		}
+	}
+	return 0, false
 }
 
 func getServerOption() []hertzConfig.Option {

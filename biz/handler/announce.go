@@ -14,12 +14,10 @@ import (
 	"github.com/PBH-BTN/trunker/utils/bittorrent"
 	"github.com/PBH-BTN/trunker/utils/conv"
 	"github.com/PBH-BTN/trunker/utils/http"
-	"github.com/bytedance/gg/gslice"
 	"github.com/bytedance/gopkg/lang/fastrand"
 	"github.com/bytedance/gopkg/util/gopool"
 	"github.com/cloudwego/hertz/pkg/app"
 	"github.com/cloudwego/hertz/pkg/protocol/consts"
-	"github.com/thinkeridea/go-extend/exstrings"
 )
 
 func Announce(ctx context.Context, c *app.RequestContext) {
@@ -51,7 +49,9 @@ func Announce(ctx context.Context, c *app.RequestContext) {
 	if v4 := req.ClientIP.To4(); v4 != nil {
 		req.ClientIP = v4
 	}
-	req.UserAgent = exstrings.SubString(string(c.UserAgent()), 0, 256)
+	if !common.DisableSaveUA() {
+		req.UserAgent = common.TruncateUABytes(c.UserAgent())
+	}
 	if req.NumWant > config.AppConfig.Tracker.Memory.MaxPeersPerTorrent {
 		req.NumWant = config.AppConfig.Tracker.Memory.MaxPeersPerTorrent
 	}
@@ -70,11 +70,13 @@ func Announce(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 	if req.Compact == 0 {
+		peers := make([]*model.Peer, len(res))
+		for i := range res {
+			peers[i] = res[i].ToModel()
+		}
 		bencode.ResponseOk(c, model.AnnounceBasicResponse{
-			Interval: config.AppConfig.Tracker.TTL + int64(fastrand.Intn(201)-100),
-			Peers: gslice.Map(res, func(p *common.Peer) *model.Peer {
-				return p.ToModel()
-			}),
+			Interval:   config.AppConfig.Tracker.TTL + int64(fastrand.Intn(201)-100),
+			Peers:      peers,
 			ExternalIp: conv.UnsafeBytesToString(req.ClientIP),
 			Incomplete: scrape.Incomplete,
 			TrackerId:  config.AppConfig.Tracker.TrackerId,

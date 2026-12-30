@@ -23,7 +23,6 @@ import (
 	hertz "github.com/cloudwego/hertz/pkg/common/utils"
 	"github.com/hertz-contrib/websocket"
 	"github.com/lestrrat-go/choose"
-	"github.com/thinkeridea/go-extend/exstrings"
 )
 
 var u = websocket.HertzUpgrader{
@@ -140,7 +139,9 @@ func handleWSAnnounce(ctx context.Context, msg []byte, c *app.RequestContext, co
 		})
 	})
 	req.ClientIP = http.GetClientIP(ctx, c)
-	req.UserAgent = exstrings.SubString(string(c.UserAgent()), 0, 256)
+	if !common.DisableSaveUA() {
+		req.UserAgent = common.TruncateUABytes(c.UserAgent())
+	}
 	if req.NumWant == 0 || req.NumWant > 500 {
 		req.NumWant = 50
 	}
@@ -228,7 +229,7 @@ func handleWSScrape(ctx context.Context, req []byte, conn *model.Conn) error {
 	return nil
 }
 
-func sendOffer(_ context.Context, target *common.Peer, o *model.Offer, infoHash string, peerId string) error {
+func sendOffer(_ context.Context, target *peer.Peer, o *model.Offer, infoHash string, peerId string) error {
 	offer := hertz.H{
 		"action":    "announce",
 		"info_hash": conv.UnsafeBytesToString(conv.Trans8859_1ToUTF8(conv.UnsafeStringToBytes(infoHash))),
@@ -236,8 +237,8 @@ func sendOffer(_ context.Context, target *common.Peer, o *model.Offer, infoHash 
 		"peer_id":   peerId,
 		"offer":     o.Offer,
 	}
-	if target.Conn != nil { // this may be nil while closing the connection
-		if err := target.Conn.WriteJSON(offer); err != nil {
+	if conn := target.GetConn(); conn != nil { // this may be nil while closing the connection
+		if err := conn.WriteJSON(offer); err != nil {
 			return err
 		}
 	}

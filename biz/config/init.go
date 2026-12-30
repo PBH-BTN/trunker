@@ -32,6 +32,7 @@ type TrackerConfig struct {
 	IntervalTask     int64        `yaml:"intervalTask" json:"intervalTask"`
 	UseUnixSocket    bool         `yaml:"useUnixSocket" json:"useUnixSocket"`
 	UseAnnounceIP    bool         `yaml:"useAnnounceIP" json:"useAnnounceIP"` // allow peer to announce it external ip
+	DisableSaveUA    bool         `yaml:"disableSaveUA" json:"disableSaveUA"` // disable saving peer User-Agent
 	EnableMetrics    bool         `yaml:"enableMetrics" json:"enableMetrics"`
 	TrackerId        string       `yaml:"trackerId" json:"trackerId"`
 	DebugPort        int64        `yaml:"debugPort" json:"debugPort"`

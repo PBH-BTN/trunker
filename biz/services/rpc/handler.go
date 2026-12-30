@@ -97,6 +97,6 @@ func (s *TrunkerServiceImpl) GetPeer(ctx context.Context, request *trunker.GetPe
 		return nil, err
 	}
 	return &trunker.GetPeerResponse{
-		Peers: gslice.Map(res, peerCommonToIDL),
+		Peers: gslice.Map(res, peerDetailToIDL),
 	}, nil
 }

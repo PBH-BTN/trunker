@@ -12,7 +12,7 @@ import (
 
 type PeerManager interface {
 	// HandleAnnouncePeer 处理Announce请求
-	HandleAnnouncePeer(ctx context.Context, req *model.AnnounceRequest) ([]*common.Peer, error)
+	HandleAnnouncePeer(ctx context.Context, req *model.AnnounceRequest) ([]common.Peer, error)
 	// Scrape 处理Scrape请求
 	Scrape(ctx context.Context, infoHash string) (*model.ScrapeFile, error)
 	// Clean 清理不活跃Peer
@@ -28,7 +28,7 @@ type PeerManager interface {
 	BanPeer(ctx context.Context, peerID string) error
 	ClearBanInfoHash()
 	ClearBanPeer()
-	GetPeers(ctx context.Context, infoHash string) ([]*common.Peer, error)
+	GetPeers(ctx context.Context, infoHash string) ([]common.PeerDetail, error)
 	DeleteInfoHash(ctx context.Context, infoHash string) error
 
 	// IP ban management

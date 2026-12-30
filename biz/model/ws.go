@@ -61,5 +61,8 @@ func (c *Conn) Close() error {
 		c.CloseCallback()
 	}
 	c.closed.Store(true)
+	if c.conn == nil {
+		return nil
+	}
 	return c.conn.Close()
 }

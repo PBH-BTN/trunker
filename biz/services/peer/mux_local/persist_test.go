@@ -3,7 +3,7 @@ package mux_local
 import (
 	"crypto/rand"
 	"fmt"
-	"net"
+	"net/netip"
 	"os"
 	"testing"
 	"time"
@@ -23,6 +23,7 @@ func TestMuxLocalManager_StoreToPersist(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = os.RemoveAll(tempDir) })
 	configStr := fmt.Sprintf(`{"tracker": {"memory": {"persistFile": "%s/persist.dat","enablePersist":true},"ttl":600}}`, tempDir)
 	err = json.Unmarshal(conv.UnsafeStringToBytes(configStr), &config.AppConfig)
 	if err != nil {
@@ -30,33 +31,25 @@ func TestMuxLocalManager_StoreToPersist(t *testing.T) {
 	}
 	m := NewMuxLocalManager(10)
 	// generate 100000 peers
-	now := time.Now()
+	now := uint32(time.Now().Unix())
 	for i := 0; i < 100; i++ {
 		infoHash := rand.Text()[:20]
 		for j := 0; j < 1000; j++ {
-			peer := &common.Peer{
-				IP:         net.ParseIP(fake.IP(fake.WithIPv4())),
-				IPv4:       net.ParseIP(fake.IP(fake.WithIPv4())),
-				IPv6:       net.ParseIP(fake.IP(fake.WithIPv6())),
-				ClientIP:   net.ParseIP(fake.IP(fake.WithIPv4())),
-				LastSeen:   now,
-				ID:         rand.Text()[:20],
-				UserAgent:  rand.Text(),
-				Port:       fastrand.Intn(65534),
-				Left:       uint64(fastrand.Uint32()),
-				Uploaded:   uint64(fastrand.Uint32()),
-				Downloaded: uint64(fastrand.Uint32()),
-				Type:       model.PeerTypeBittorrent,
-				Event:      common.PeerEvent_Started,
-				Source:     model.SourceHTTP,
-			}
-			// fuzz test
+			var addr netip.Addr
 			if fastrand.Uint64()%2 == 0 {
-				peer.IPv6 = nil
+				addr = netip.MustParseAddr(fake.IP(fake.WithIPv4()))
+			} else {
+				addr = netip.MustParseAddr(fake.IP(fake.WithIPv6()))
 			}
-			if fastrand.Uint64()%3 == 1 {
-				peer.IPv4 = nil
-			}
+			peer := common.NewPeer(
+				common.ToPeerKey(rand.Text()[:20]),
+				addr,
+				uint16(fastrand.Intn(65534)),
+				fastrand.Uint32()%2 == 0,
+				common.PeerEvent_Started,
+				model.SourceHTTP,
+				now,
+			)
 			m.pickWorker(conv.UnsafeStringToBytes(infoHash)).DirectStore(infoHash, peer)
 		}
 	}
@@ -68,15 +61,63 @@ func TestMuxLocalManager_StoreToPersist(t *testing.T) {
 	m2.LoadFromPersist()
 	statistic1, err := m.GetStatistic(t.Context())
 	if err != nil {
-		return
+		t.Fatal(err)
 	}
 	statistic2, err := m2.GetStatistic(t.Context())
 	if err != nil {
-		return
+		t.Fatal(err)
 	}
 	for i, s2 := range statistic2.Shards {
 		assert.Equal(t, s2.TotalPeers, statistic1.Shards[i].TotalPeers)
 		assert.Equal(t, s2.TotalTorrents, statistic1.Shards[i].TotalTorrents)
 	}
+}
 
+func TestMuxLocalManager_PersistDisableSaveUA(t *testing.T) {
+	tempDir, err := os.MkdirTemp("", "persist_ua_test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(tempDir) })
+
+	prev := config.AppConfig
+	t.Cleanup(func() { config.AppConfig = prev })
+
+	// 1. Round-trip with disableSaveUA = false preserves UA.
+	configStr := fmt.Sprintf(`{"tracker": {"memory": {"persistFile": "%s/persist.dat","enablePersist":true},"ttl":600,"disableSaveUA":false}}`, tempDir)
+	if err := json.Unmarshal(conv.UnsafeStringToBytes(configStr), &config.AppConfig); err != nil {
+		t.Fatal(err)
+	}
+	m := NewMuxLocalManager(4)
+	ih := "persist-ih-000000001"
+	p := common.NewPeer(
+		common.ToPeerKey("persist-peer-0000001"),
+		netip.MustParseAddr("8.8.8.8"),
+		6881,
+		false,
+		common.PeerEvent_Started,
+		model.SourceHTTP,
+		uint32(time.Now().Unix()),
+	)
+	m.pickWorker(conv.UnsafeStringToBytes(ih)).DirectStoreWithUA(ih, p, "Deluge/2.1.1")
+	m.StoreToPersist()
+
+	mLoaded := NewMuxLocalManager(4)
+	mLoaded.LoadFromPersist()
+	peers, err := mLoaded.GetPeers(t.Context(), ih)
+	assert.NoError(t, err)
+	if assert.Len(t, peers, 1) {
+		assert.Equal(t, "Deluge/2.1.1", peers[0].UserAgent)
+	}
+
+	// 2. Round-trip with disableSaveUA = true strips UA on load.
+	m.StoreToPersist()
+	config.AppConfig.Tracker.DisableSaveUA = true
+	mDisabled := NewMuxLocalManager(4)
+	mDisabled.LoadFromPersist()
+	peers2, err := mDisabled.GetPeers(t.Context(), ih)
+	assert.NoError(t, err)
+	if assert.Len(t, peers2, 1) {
+		assert.Equal(t, "", peers2[0].UserAgent)
+	}
 }

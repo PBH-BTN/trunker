@@ -42,35 +42,35 @@ func announceRequestIDLToCommon(req *trunker.AnnounceRequest) *model.AnnounceReq
 	}
 }
 
-func peerCommonToIDL(p *common.Peer) *trunker.Peer {
-	if p == nil {
-		return nil
+func peerCommonToIDL(p common.Peer) *trunker.Peer {
+	ip := p.GetIP()
+	var ipv4, ipv6 []byte
+	if p.HasValidAddr() {
+		if p.IsIPv6() {
+			ipv6 = ip
+		} else {
+			ipv4 = ip
+		}
 	}
 	return &trunker.Peer{
-		Ip:       p.IP,
-		Ipv4:     p.IPv4,
-		Ipv6:     p.IPv6,
-		ClientIp: p.ClientIP,
-		LastSeen: p.LastSeen.Unix(),
-		Offers: gslice.Map(p.Offers, func(o *model.Offer) *trunker.Offer {
-			return &trunker.Offer{
-				OfferId: o.OfferID,
-				Offer: &trunker.OfferDetail{
-					Type: o.Offer.Type,
-					Sdp:  o.Offer.SDP,
-				},
-			}
-		}),
-		Id:         p.ID,
-		UserAgent:  p.UserAgent,
-		Port:       int32(p.Port),
-		Uploaded:   int64(p.Uploaded),
-		Downloaded: int64(p.Downloaded),
-		Left:       int64(p.Left),
-		Type:       trunker.PeerType(p.Type),
-		Event:      trunker.PeerEvent(p.Event),
-		Source:     trunker.Source(p.Source),
+		Ip:       ip,
+		Ipv4:     ipv4,
+		Ipv6:     ipv6,
+		ClientIp: ip,
+		LastSeen: int64(p.LastSeen),
+		Id:       p.IDString(),
+		Port:     int32(p.Port()),
+		Left:     int64(p.LeftForScrape()),
+		Type:     trunker.PeerType_Bittorrent,
+		Event:    trunker.PeerEvent(p.Event),
+		Source:   trunker.Source(p.Source),
 	}
+}
+
+func peerDetailToIDL(p common.PeerDetail) *trunker.Peer {
+	res := peerCommonToIDL(p.Peer)
+	res.UserAgent = p.UserAgent
+	return res
 }
 
 func sourceToMetrics(s trunker.Source) string {

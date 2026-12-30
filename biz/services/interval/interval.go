@@ -1,7 +1,7 @@
 package interval
 
 import (
-	"runtime"
+	"sync/atomic"
 	"time"
 
 	"github.com/PBH-BTN/trunker/biz/config"
@@ -9,9 +9,7 @@ import (
 	"github.com/bytedance/gopkg/util/logger"
 )
 
-var (
-	taskRunning = false
-)
+var taskRunning atomic.Bool
 
 func StartIntervalTask() {
 	gopool.Go(func() {
@@ -30,14 +28,12 @@ var taskList = []func(){
 }
 
 func doIntervalTask() {
-	if taskRunning {
+	if !taskRunning.CompareAndSwap(false, true) {
 		logger.Warn("task is running, skip")
 		return
 	}
-	taskRunning = true
+	defer taskRunning.Store(false)
 	for _, task := range taskList {
 		task()
 	}
-	taskRunning = false
-	runtime.GC()
 }

@@ -120,7 +120,8 @@ func (m *MuxLocalManager) LoadFromPersist() {
 					expired.Add(1)
 					continue
 				}
-				m.pickWorker(conv.UnsafeStringToBytes(pbStruct.InfoHash)).DirectStore(pbStruct.InfoHash, rpc.PeerIDLToCommon(pbStruct.Peer))
+				detail := rpc.PeerIDLToDetail(pbStruct.Peer)
+				m.pickWorker(conv.UnsafeStringToBytes(pbStruct.InfoHash)).DirectStoreWithUA(pbStruct.InfoHash, detail.Peer, detail.UserAgent)
 				count.Add(1)
 			}
 		}()
@@ -167,11 +168,15 @@ func (m *MuxLocalManager) StoreToPersist() {
 				return err
 			}
 			writer := bufio.NewWriter(file)
-			manager.RangeMap(func(infoHash string, value *local.InfoHashRoot) bool {
-				value.Range(func(key string, value *common.Peer) bool {
+			manager.RangeMap(func(infoHash common.InfoHash, value *local.InfoHashRoot) bool {
+				ihStr := string(infoHash[:])
+				value.Range(func(_ common.PeerKey, value common.Peer, ua string) bool {
 					obj := trunker.Store{
-						InfoHash: infoHash,
-						Peer:     rpc.PeerCommonToIDL(value),
+						InfoHash: ihStr,
+						Peer: rpc.PeerDetailToIDL(common.PeerDetail{
+							Peer:      value,
+							UserAgent: ua,
+						}),
 					}
 					n := frugal.EncodedSize(obj)
 					data := pool.Get(n)
