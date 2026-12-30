@@ -26,5 +26,9 @@ fi
 RUN_NAME="pbh.btn.trunker"
 
 #inject some environment variables
+if [ -z "$GOGC" ]; then
+    export GOGC=300
+fi
+# Set GOMEMLIMIT (e.g. GOMEMLIMIT=4GiB) to cap memory usage instead of manual runtime.GC().
 
 exec bin/${RUN_NAME}

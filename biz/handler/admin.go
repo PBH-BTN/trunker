@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"github.com/PBH-BTN/trunker/biz/services/peer"
+	"github.com/PBH-BTN/trunker/biz/services/peer/common"
 	"github.com/PBH-BTN/trunker/utils/conv"
 	"github.com/PBH-BTN/trunker/utils/http"
 	"github.com/cloudwego/hertz/pkg/app"
@@ -24,15 +25,24 @@ func HandleBanInfoHash(ctx context.Context, c *app.RequestContext) {
 		http.ResponseBadRequest(c)
 		return
 	}
+	hashes := make([]string, len(req.Hash))
+	for i, infoHash := range req.Hash {
+		raw := conv.UnsafeBytesToString(conv.TransUTF8To8859_1(conv.UnsafeStringToBytes(infoHash)))
+		if _, err := common.ParseInfoHash(raw); err != nil {
+			http.ResponseBadRequest(c)
+			return
+		}
+		hashes[i] = raw
+	}
 	manager := peer.GetPeerManager()
-	for _, infoHash := range req.Hash {
-		err := manager.BanInfoHash(ctx, conv.UnsafeBytesToString(conv.TransUTF8To8859_1(conv.UnsafeStringToBytes(infoHash))))
+	for _, infoHash := range hashes {
+		err := manager.BanInfoHash(ctx, infoHash)
 		if err != nil {
 			http.ResponseErr(c, err)
 			return
 		}
 	}
-	http.ResponseOK(c, fmt.Sprintf("%d info hash banned", len(req.Hash)))
+	http.ResponseOK(c, fmt.Sprintf("%d info hash banned", len(hashes)))
 	return
 }
 
@@ -64,15 +74,24 @@ func HandleBanPeer(ctx context.Context, c *app.RequestContext) {
 		http.ResponseBadRequest(c)
 		return
 	}
+	peerIDs := make([]string, len(req.PeerId))
+	for i, peerId := range req.PeerId {
+		raw := conv.UnsafeBytesToString(conv.TransUTF8To8859_1(conv.UnsafeStringToBytes(peerId)))
+		if _, err := common.ParsePeerKey(raw); err != nil {
+			http.ResponseBadRequest(c)
+			return
+		}
+		peerIDs[i] = raw
+	}
 	manager := peer.GetPeerManager()
-	for _, peerId := range req.PeerId {
-		err := manager.BanPeer(ctx, conv.UnsafeBytesToString(conv.TransUTF8To8859_1(conv.UnsafeStringToBytes(peerId))))
+	for _, peerId := range peerIDs {
+		err := manager.BanPeer(ctx, peerId)
 		if err != nil {
 			http.ResponseErr(c, err)
 			return
 		}
 	}
-	http.ResponseOK(c, fmt.Sprintf("%d peer banned", len(req.PeerId)))
+	http.ResponseOK(c, fmt.Sprintf("%d peer banned", len(peerIDs)))
 	return
 }
 
@@ -83,6 +102,10 @@ type getInfoHashPeersReq struct {
 func GetInfoHashPeers(ctx context.Context, c *app.RequestContext) {
 	req := &getInfoHashPeersReq{}
 	if c.BindAndValidate(req) != nil {
+		http.ResponseBadRequest(c)
+		return
+	}
+	if _, err := common.ParseInfoHash(req.InfoHash); err != nil {
 		http.ResponseBadRequest(c)
 		return
 	}
@@ -98,6 +121,10 @@ func GetInfoHashPeers(ctx context.Context, c *app.RequestContext) {
 func DeleteInfoHash(ctx context.Context, c *app.RequestContext) {
 	req := &getInfoHashPeersReq{}
 	if c.BindAndValidate(req) != nil {
+		http.ResponseBadRequest(c)
+		return
+	}
+	if _, err := common.ParseInfoHash(req.InfoHash); err != nil {
 		http.ResponseBadRequest(c)
 		return
 	}

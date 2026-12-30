@@ -13,6 +13,7 @@ The configuration file is in YAML format, you can find the example configuration
 |useUnixSocket |Use Unix Socket instead tcp |false 
 |hostPorts |The host and port of the server, For unix socket mode, this is the file name of the sock file. |`127.0.0.1:8888`
 |useAnnounceIP |Allow peer to announce its IP in the query string. |true 
+|disableSaveUA |Disable saving peer User-Agent information in memory and persistence. |false
 |enableMetrics|Enable prometheus metrics|false
 |metricsHostPorts|The host and port of the metrics server|`127.0.0.1:9091`
 |udpServer| The config of the UDP server| false

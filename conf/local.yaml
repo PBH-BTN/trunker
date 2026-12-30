@@ -19,6 +19,7 @@ tracker:
   useUnixSocket: false
   hostPorts: 127.0.0.1:8888
   useAnnounceIP: true
+  disableSaveUA: false
   enableMetrics: false
   metricsHostPorts: 0.0.0.0:9091
   udpServer:

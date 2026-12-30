@@ -68,16 +68,21 @@ func (s *UDPServer) handleAnnounce(ctx context.Context, remote *net.UDPAddr, tid
 	_ = binary.Write(buf, binary.BigEndian, uint32(config.AppConfig.Tracker.TTL+int64(fastrand.Intn(201)-100))) // interval 4
 	_ = binary.Write(buf, binary.BigEndian, uint32(scrape.Incomplete))                                          // leechers 4
 	_ = binary.Write(buf, binary.BigEndian, uint32(scrape.Seeder))                                              // seeders 4
-	for _, p := range res {
-		var ip net.IP
-		if isIPv6 {
-			ip = p.GetIP().To16()
-		} else {
-			ip = p.GetIP().To4()
+	var v4MappedPrefix = [12]byte{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff}
+	for i := range res {
+		p := &res[i]
+		if !p.HasValidAddr() {
+			continue
 		}
-		if ip != nil {
-			_ = binary.Write(buf, binary.BigEndian, ip)
-			_ = binary.Write(buf, binary.BigEndian, uint16(p.Port))
+		if isIPv6 {
+			if p.IsIPv6() {
+				buf.Write(p.Compact[:18])
+			} else {
+				buf.Write(v4MappedPrefix[:])
+				buf.Write(p.Compact[:6])
+			}
+		} else if !p.IsIPv6() {
+			buf.Write(p.Compact[:6])
 		}
 	}
 	_, err = c.Write(buf.Bytes())

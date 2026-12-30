@@ -1,8 +1,6 @@
 package rpc
 
 import (
-	"time"
-
 	"github.com/PBH-BTN/trunker/biz/model"
 	"github.com/PBH-BTN/trunker/biz/services/peer/common"
 	"github.com/PBH-BTN/trunker/kitex_gen/pbh/btn/trunker"
@@ -41,64 +39,63 @@ func announceRequestCommonToIDL(req *model.AnnounceRequest) *trunker.AnnounceReq
 	}
 }
 
-func PeerIDLToCommon(p *trunker.Peer) *common.Peer {
+func PeerIDLToCommon(p *trunker.Peer) common.Peer {
 	if p == nil {
-		return nil
+		return common.Peer{}
 	}
-	return &common.Peer{
-		IP:       p.Ip,
-		IPv4:     p.Ipv4,
-		IPv6:     p.Ipv6,
-		ClientIP: p.ClientIp,
-		LastSeen: time.Unix(p.LastSeen, 0),
-		Offers: gslice.Map(p.Offers, func(o *trunker.Offer) *model.Offer {
-			return &model.Offer{
-				OfferID: o.OfferId,
-				Offer: model.OfferDetail{
-					Type: o.Offer.Type,
-					SDP:  o.Offer.Sdp,
-				},
-			}
-		}),
-		ID:         p.Id,
-		UserAgent:  p.UserAgent,
-		Port:       int(p.Port),
-		Uploaded:   uint64(p.Uploaded),
-		Downloaded: uint64(p.Downloaded),
-		Left:       uint64(p.Left),
-		Type:       model.PeerType(p.Type),
-		Event:      common.PeerEvent(p.Event),
-		Source:     model.Source(p.Source),
+	addr := common.AddrFromRawIPs(p.Ip, p.Ipv4, p.Ipv6, p.ClientIp, common.UseAnnounceIP())
+	return common.NewPeer(
+		common.ToPeerKey(p.Id),
+		addr,
+		uint16(p.Port),
+		p.Left == 0,
+		common.PeerEvent(p.Event),
+		model.Source(p.Source),
+		uint32(p.LastSeen),
+	)
+}
+
+func PeerIDLToDetail(p *trunker.Peer) common.PeerDetail {
+	if p == nil {
+		return common.PeerDetail{}
+	}
+	var ua string
+	if !common.DisableSaveUA() {
+		ua = p.UserAgent
+	}
+	return common.PeerDetail{
+		Peer:      PeerIDLToCommon(p),
+		UserAgent: ua,
 	}
 }
 
-func PeerCommonToIDL(p *common.Peer) *trunker.Peer {
-	if p == nil {
-		return nil
+func PeerCommonToIDL(p common.Peer) *trunker.Peer {
+	ip := p.GetIP()
+	var ipv4, ipv6 []byte
+	if p.HasValidAddr() {
+		if p.IsIPv6() {
+			ipv6 = ip
+		} else {
+			ipv4 = ip
+		}
 	}
 	return &trunker.Peer{
-		Ip:       p.IP,
-		Ipv4:     p.IPv4,
-		Ipv6:     p.IPv6,
-		ClientIp: p.ClientIP,
-		LastSeen: p.LastSeen.Unix(),
-		Offers: gslice.Map(p.Offers, func(o *common.Offer) *trunker.Offer {
-			return &trunker.Offer{
-				OfferId: o.OfferID,
-				Offer: &trunker.OfferDetail{
-					Type: o.Offer.Type,
-					Sdp:  o.Offer.SDP,
-				},
-			}
-		}),
-		Id:         p.ID,
-		UserAgent:  p.UserAgent,
-		Port:       int32(p.Port),
-		Uploaded:   int64(p.Uploaded),
-		Downloaded: int64(p.Downloaded),
-		Left:       int64(p.Left),
-		Type:       trunker.PeerType(p.Type),
-		Event:      trunker.PeerEvent(p.Event),
-		Source:     trunker.Source(p.Source),
+		Ip:       ip,
+		Ipv4:     ipv4,
+		Ipv6:     ipv6,
+		ClientIp: ip,
+		LastSeen: int64(p.LastSeen),
+		Id:       p.IDString(),
+		Port:     int32(p.Port()),
+		Left:     int64(p.LeftForScrape()),
+		Type:     trunker.PeerType_Bittorrent,
+		Event:    trunker.PeerEvent(p.Event),
+		Source:   trunker.Source(p.Source),
 	}
+}
+
+func PeerDetailToIDL(p common.PeerDetail) *trunker.Peer {
+	res := PeerCommonToIDL(p.Peer)
+	res.UserAgent = p.UserAgent
+	return res
 }

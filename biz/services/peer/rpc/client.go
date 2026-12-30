@@ -20,7 +20,7 @@ type Manager struct {
 	c trunkerservice.Client
 }
 
-func (m Manager) HandleAnnouncePeer(ctx context.Context, req *model.AnnounceRequest) ([]*common.Peer, error) {
+func (m Manager) HandleAnnouncePeer(ctx context.Context, req *model.AnnounceRequest) ([]common.Peer, error) {
 	resp, err := m.c.Announce(ctx, announceRequestCommonToIDL(req))
 	if err != nil {
 		hlog.CtxErrorf(ctx, "remote call announce error:%s", err.Error())
@@ -87,13 +87,13 @@ func (m Manager) BanPeer(ctx context.Context, peerID string) error {
 	return nil
 }
 
-func (m Manager) GetPeers(ctx context.Context, infoHash string) ([]*common.Peer, error) {
+func (m Manager) GetPeers(ctx context.Context, infoHash string) ([]common.PeerDetail, error) {
 	res, err := m.c.GetPeer(ctx, &trunker.GetPeerRequest{InfoHash: infoHash})
 	if err != nil {
 		hlog.CtxErrorf(ctx, "remote call GetPeer error:%s", err.Error())
 		return nil, err
 	}
-	return gslice.Map(res.Peers, PeerIDLToCommon), nil
+	return gslice.Map(res.Peers, PeerIDLToDetail), nil
 }
 
 func (m Manager) DeleteInfoHash(ctx context.Context, infoHash string) error {

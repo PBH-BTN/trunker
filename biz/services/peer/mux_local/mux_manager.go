@@ -55,6 +55,9 @@ func (m *MuxLocalManager) pickWorker(hashBytes []byte) *local.Manager {
 }
 
 func (m *MuxLocalManager) BanInfoHash(ctx context.Context, infoHash string) error {
+	if _, err := common.ParseInfoHash(infoHash); err != nil {
+		return err
+	}
 	err := m.ban.AddBan(ban.BanTypeInfoHash, infoHash)
 	if err != nil {
 		return err
@@ -64,6 +67,9 @@ func (m *MuxLocalManager) BanInfoHash(ctx context.Context, infoHash string) erro
 }
 
 func (m *MuxLocalManager) BanPeer(_ context.Context, peerID string) error {
+	if _, err := common.ParsePeerKey(peerID); err != nil {
+		return err
+	}
 	return m.ban.AddBan(ban.BanTypePeerId, peerID)
 }
 
@@ -75,7 +81,17 @@ func (m *MuxLocalManager) ClearBanPeer() {
 	m.ban.Clear(ban.BanTypePeerId)
 }
 
-func (m *MuxLocalManager) HandleAnnouncePeer(ctx context.Context, req *model.AnnounceRequest) ([]*common.Peer, error) {
+func (m *MuxLocalManager) HandleAnnouncePeer(ctx context.Context, req *model.AnnounceRequest) ([]common.Peer, error) {
+	if req == nil {
+		return nil, errors.New("announce request is nil")
+	}
+	if _, err := common.ParseInfoHash(req.InfoHash); err != nil {
+		return nil, err
+	}
+	if _, err := common.ParsePeerKey(req.PeerID); err != nil {
+		return nil, err
+	}
+
 	// process block list
 	if m.ban.Test(ban.BanTypeInfoHash, req.InfoHash) {
 		hlog.CtxInfof(ctx, "info hash %s is banned", req.InfoHash)
@@ -98,6 +114,9 @@ func (m *MuxLocalManager) HandleAnnouncePeer(ctx context.Context, req *model.Ann
 }
 
 func (m *MuxLocalManager) Scrape(ctx context.Context, infoHash string) (*model.ScrapeFile, error) {
+	if _, err := common.ParseInfoHash(infoHash); err != nil {
+		return nil, err
+	}
 	worker := m.pickWorker(conv.UnsafeStringToBytes(infoHash))
 	return worker.Scrape(ctx, infoHash)
 }
@@ -139,12 +158,18 @@ func (m *MuxLocalManager) GetStatistic(ctx context.Context) (*common.StatisticIn
 	}, nil
 }
 
-func (m *MuxLocalManager) GetPeers(ctx context.Context, infoHash string) ([]*common.Peer, error) {
+func (m *MuxLocalManager) GetPeers(ctx context.Context, infoHash string) ([]common.PeerDetail, error) {
+	if _, err := common.ParseInfoHash(infoHash); err != nil {
+		return nil, err
+	}
 	worker := m.pickWorker(conv.UnsafeStringToBytes(infoHash))
 	return worker.GetPeers(ctx, infoHash)
 }
 
 func (m *MuxLocalManager) DeleteInfoHash(ctx context.Context, infoHash string) error {
+	if _, err := common.ParseInfoHash(infoHash); err != nil {
+		return err
+	}
 	worker := m.pickWorker(conv.UnsafeStringToBytes(infoHash))
 	return worker.DeleteInfoHash(ctx, infoHash)
 }
