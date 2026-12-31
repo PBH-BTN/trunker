@@ -26,7 +26,7 @@ func Announce(ctx context.Context, c *app.RequestContext) {
 		}
 	}
 	req := model.HttpAnnounceRequest{}
-	if err := c.Bind(&req); err != nil {
+	if err := bindAnnounceRequest(c, &req); err != nil {
 		metrics.RecordInvalidRequest(metrics.InvalidReasonBindError)
 		bencode.ResponseErr(c, errors.New("bad request"))
 		return
@@ -36,9 +36,9 @@ func Announce(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 	metrics.RecordAnnounce(metrics.SourceHTTP, req.PeerID)
-	req.ClientIP = http.GetClientIP(ctx, c)
-	if v4 := req.ClientIP.To4(); v4 != nil {
-		req.ClientIP = v4
+	clientAddr := http.GetClientAddr(ctx, c)
+	if clientAddr.IsValid() {
+		req.ClientIP = clientAddr.AsSlice()
 	}
 	if !common.DisableSaveUA() {
 		req.UserAgent = common.TruncateUABytes(c.UserAgent())
@@ -50,7 +50,7 @@ func Announce(ctx context.Context, c *app.RequestContext) {
 		req.NumWant = 50
 	}
 	req.Type = model.PeerTypeBittorrent
-	addr, err := common.ResolvePeerAddr(req.IP, req.IPv4, req.IPv6, req.ClientIP, common.UseAnnounceIP())
+	addr, err := common.ResolvePeerAddrFromClient(req.IP, req.IPv4, req.IPv6, clientAddr, common.UseAnnounceIP())
 	if err != nil {
 		bencode.ResponseErr(c, err)
 		return
@@ -84,10 +84,7 @@ func Announce(ctx context.Context, c *app.RequestContext) {
 
 func Scrape(ctx context.Context, c *app.RequestContext) {
 	req := &model.ScrapeRequest{}
-	if c.Bind(req) != nil {
-		bencode.ResponseErr(c, errors.New("bad request"))
-		return
-	}
+	bindScrapeRequest(c, req)
 	if len(req.InfoHashes) == 0 {
 		bencode.ResponseErr(c, errors.New("info hash can't be empty"))
 		return

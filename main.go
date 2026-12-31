@@ -17,9 +17,9 @@ func main() {
 	}
 	Init()
 	h := server.Default(getServerOption()...)
-	register(h)
 	h.Use(middleware.LogSlowQuery())
 	h.Use(middleware.AdaptiveLimit())
+	register(h)
 	h.Engine.OnShutdown = append(h.Engine.OnShutdown, func(_ context.Context) {
 		// here save current data
 		peer.GetPeerManager().StoreToPersist()

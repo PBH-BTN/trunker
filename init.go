@@ -60,7 +60,17 @@ func getServerOption() []hertzConfig.Option {
 }
 
 func initUDPServer() {
-	log.Fatal(gnet.Run(udp_server.NewUDPServer(), "udp://"+config.AppConfig.Tracker.UDPServer.HostPorts, gnet.WithMulticore(true), gnet.WithLogger(hlog.DefaultLogger())))
+	opts := []gnet.Option{
+		gnet.WithMulticore(true),
+		gnet.WithLogger(hlog.DefaultLogger()),
+	}
+	if recvBuf := config.AppConfig.Tracker.UDPServer.SocketRecvBuffer; recvBuf > 0 {
+		opts = append(opts, gnet.WithSocketRecvBuffer(recvBuf))
+	}
+	if sendBuf := config.AppConfig.Tracker.UDPServer.SocketSendBuffer; sendBuf > 0 {
+		opts = append(opts, gnet.WithSocketSendBuffer(sendBuf))
+	}
+	log.Fatal(gnet.Run(udp_server.NewUDPServer(), "udp://"+config.AppConfig.Tracker.UDPServer.HostPorts, opts...))
 }
 
 func initPprof() {

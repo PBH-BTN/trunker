@@ -3,7 +3,6 @@ package mux_local
 import (
 	"context"
 	"errors"
-	"math/big"
 	"runtime"
 	"strconv"
 	"sync"
@@ -25,6 +24,9 @@ type MuxLocalManager struct {
 }
 
 func NewMuxLocalManager(num int) *MuxLocalManager {
+	if num <= 0 {
+		num = 1
+	}
 	hlog.Info("running as memory mode, shard: ", num)
 	list := make([]*local.Manager, 0, num)
 	for i := 0; i < num; i++ {
@@ -47,11 +49,7 @@ func NewMuxLocalManager(num int) *MuxLocalManager {
 }
 
 func (m *MuxLocalManager) pickWorker(hashBytes []byte) *local.Manager {
-	hashInt := new(big.Int).SetBytes(hashBytes)
-
-	// 取模运算以获得服务索引
-	return m.localList[hashInt.Uint64()%uint64(len(m.localList))]
-
+	return m.localList[common.ShardIndex(hashBytes, len(m.localList))]
 }
 
 func (m *MuxLocalManager) BanInfoHash(ctx context.Context, infoHash string) error {

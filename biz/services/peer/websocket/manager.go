@@ -3,10 +3,10 @@ package websocket
 import (
 	"context"
 	"errors"
-	"math/big"
 
 	"github.com/PBH-BTN/trunker/biz/config"
 	"github.com/PBH-BTN/trunker/biz/model"
+	"github.com/PBH-BTN/trunker/biz/services/peer/common"
 	"github.com/PBH-BTN/trunker/biz/services/peer/mux_local/ban"
 	"github.com/PBH-BTN/trunker/utils/conv"
 	"github.com/cloudwego/hertz/pkg/common/hlog"
@@ -22,6 +22,9 @@ func NewWSMuxLocalManager(num int) *WebsocketMuxManager {
 }
 
 func NewWSMuxLocalManagerWithBan(num int, banMgr *ban.Manager) *WebsocketMuxManager {
+	if num <= 0 {
+		num = 1
+	}
 	hlog.Info("websocket server enable, shard:", num)
 	list := make([]*manager, 0, num)
 	for i := 0; i < num; i++ {
@@ -37,11 +40,7 @@ func NewWSMuxLocalManagerWithBan(num int, banMgr *ban.Manager) *WebsocketMuxMana
 }
 
 func (m *WebsocketMuxManager) pickWorker(hashBytes []byte) *manager {
-	hashInt := new(big.Int).SetBytes(hashBytes)
-
-	// 取模运算以获得服务索引
-	return m.localList[hashInt.Uint64()%uint64(len(m.localList))]
-
+	return m.localList[common.ShardIndex(hashBytes, len(m.localList))]
 }
 
 func (m *WebsocketMuxManager) HandleAnnouncePeer(ctx context.Context, req *model.AnnounceRequest) ([]*Peer, error) {

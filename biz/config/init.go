@@ -49,9 +49,13 @@ type rpcConfig struct {
 	RemoteServer string `yaml:"remoteServer" json:"remoteServer"`
 }
 
+const defaultUDPSocketBufferSize = 8 * 1024 * 1024
+
 type udpConfig struct {
-	Enable    bool   `yaml:"enable" json:"enable"`
-	HostPorts string `yaml:"hostPorts" json:"hostPorts"`
+	Enable           bool   `yaml:"enable" json:"enable"`
+	HostPorts        string `yaml:"hostPorts" json:"hostPorts"`
+	SocketRecvBuffer int    `yaml:"socketRecvBuffer" json:"socketRecvBuffer"`
+	SocketSendBuffer int    `yaml:"socketSendBuffer" json:"socketSendBuffer"`
 }
 
 type memoryConfig struct {
@@ -92,6 +96,12 @@ func injectDefaultValue(conf *Config) {
 	}
 	if conf.Tracker.TrackerId == "" {
 		conf.Tracker.TrackerId = "default"
+	}
+	if conf.Tracker.UDPServer.SocketRecvBuffer <= 0 {
+		conf.Tracker.UDPServer.SocketRecvBuffer = defaultUDPSocketBufferSize
+	}
+	if conf.Tracker.UDPServer.SocketSendBuffer <= 0 {
+		conf.Tracker.UDPServer.SocketSendBuffer = defaultUDPSocketBufferSize
 	}
 }
 func Init() {

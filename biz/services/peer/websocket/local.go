@@ -2,6 +2,7 @@ package websocket
 
 import (
 	"context"
+	stdjson "encoding/json"
 	"errors"
 	"math"
 	"strings"
@@ -359,8 +360,10 @@ func (m *manager) AnswerToPeer(_ context.Context, infoHash string, peerID string
 	if conn == nil {
 		return errors.New("peer not connected")
 	}
-	resp := map[string]any{}
-	_ = json.Unmarshal(answerBody, &resp)
+	resp := make(map[string]stdjson.RawMessage)
+	if err := json.Unmarshal(answerBody, &resp); err != nil {
+		return err
+	}
 	delete(resp, "to_peer_id")
 	err := conn.WriteJSON(resp)
 	if err != nil {

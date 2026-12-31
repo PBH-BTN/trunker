@@ -5,6 +5,7 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"github.com/bytedance/sonic"
 	"github.com/hertz-contrib/websocket"
 )
 
@@ -62,12 +63,16 @@ func (c *Conn) WriteJSON(v any) error {
 	if c.closed.Load() {
 		return nil
 	}
+	payload, err := sonic.Marshal(v)
+	if err != nil {
+		return err
+	}
 	c.m.Lock()
 	defer c.m.Unlock()
 	if c.closed.Load() || c.conn == nil {
 		return nil
 	}
-	err := c.conn.WriteJSON(v)
+	err = c.conn.WriteMessage(websocket.TextMessage, payload)
 	if err != nil {
 		if strings.Contains(err.Error(), "connection has been closed") || strings.Contains(err.Error(), "broken pipe") { // closed is not considered as an error
 			return nil
