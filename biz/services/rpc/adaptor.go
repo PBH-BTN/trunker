@@ -4,6 +4,7 @@ import (
 	"github.com/PBH-BTN/trunker/biz/model"
 	"github.com/PBH-BTN/trunker/biz/services/peer/common"
 	"github.com/PBH-BTN/trunker/kitex_gen/pbh/btn/trunker"
+	"github.com/PBH-BTN/trunker/service/metrics"
 	"github.com/bytedance/gg/gcond"
 	"github.com/bytedance/gg/gslice"
 )
@@ -73,15 +74,15 @@ func peerDetailToIDL(p common.PeerDetail) *trunker.Peer {
 	return res
 }
 
-func sourceToMetrics(s trunker.Source) string {
-	source := "http"
+func sourceToMetrics(s trunker.Source) metrics.AnnounceSource {
 	switch s {
 	case trunker.Source_HTTP:
-		source = "http"
+		return metrics.SourceHTTP
 	case trunker.Source_UDP:
-		source = "udp"
+		return metrics.SourceUDP
 	case trunker.Source_WS:
-		source = "ws"
+		return metrics.SourceWS
+	default:
+		return metrics.SourceHTTP
 	}
-	return source
 }

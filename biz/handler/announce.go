@@ -11,11 +11,9 @@ import (
 	"github.com/PBH-BTN/trunker/biz/services/peer/common"
 	"github.com/PBH-BTN/trunker/service/metrics"
 	"github.com/PBH-BTN/trunker/utils/bencode"
-	"github.com/PBH-BTN/trunker/utils/bittorrent"
 	"github.com/PBH-BTN/trunker/utils/conv"
 	"github.com/PBH-BTN/trunker/utils/http"
 	"github.com/bytedance/gopkg/lang/fastrand"
-	"github.com/bytedance/gopkg/util/gopool"
 	"github.com/cloudwego/hertz/pkg/app"
 	"github.com/cloudwego/hertz/pkg/protocol/consts"
 )
@@ -29,9 +27,7 @@ func Announce(ctx context.Context, c *app.RequestContext) {
 	}
 	req := model.HttpAnnounceRequest{}
 	if err := c.Bind(&req); err != nil {
-		metrics.EmitCounter(metrics.CounterInvalidRequest, 1, map[string]string{
-			metrics.LabelReason: "bind error",
-		})
+		metrics.RecordInvalidRequest(metrics.InvalidReasonBindError)
 		bencode.ResponseErr(c, errors.New("bad request"))
 		return
 	}
@@ -39,12 +35,7 @@ func Announce(ctx context.Context, c *app.RequestContext) {
 		bencode.ResponseErr(c, errors.New("bad request"))
 		return
 	}
-	gopool.CtxGo(ctx, func() {
-		metrics.EmitCounter(metrics.CounterAnnounce, 1, map[string]string{
-			metrics.LabelSource: "http",
-			metrics.LabelClient: bittorrent.ParsePeerID(req.PeerID),
-		})
-	})
+	metrics.RecordAnnounce(metrics.SourceHTTP, req.PeerID)
 	req.ClientIP = http.GetClientIP(ctx, c)
 	if v4 := req.ClientIP.To4(); v4 != nil {
 		req.ClientIP = v4
@@ -133,15 +124,11 @@ func validAnnounceReq(req *model.HttpAnnounceRequest) bool {
 		return false
 	}
 	if len(req.InfoHash) != 20 || len(req.PeerID) != 20 {
-		metrics.EmitCounter(metrics.CounterInvalidRequest, 1, map[string]string{
-			metrics.LabelReason: "info hash or peer id length error",
-		})
+		metrics.RecordInvalidRequest(metrics.InvalidReasonLengthError)
 		return false
 	}
 	if !(req.Port >= 0 && req.Port < 65535) {
-		metrics.EmitCounter(metrics.CounterInvalidRequest, 1, map[string]string{
-			metrics.LabelReason: "invalid port",
-		})
+		metrics.RecordInvalidRequest(metrics.InvalidReasonInvalidPort)
 		return false
 	}
 	return true

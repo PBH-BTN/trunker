@@ -2,7 +2,7 @@ package metrics
 
 import (
 	"context"
-	"sync/atomic"
+	"sync"
 
 	"github.com/PBH-BTN/trunker/biz/services/peer"
 	"github.com/PBH-BTN/trunker/biz/services/peer/common"
@@ -16,9 +16,6 @@ const (
 	LabelShards                      = "shards"
 )
 
-var info *common.StatisticInfo
-var fetchCount uint32 = 0 // fetch is a very expensive operation, so we only do it every 10 times
-
 func gaugeSet(gaugeVec *prometheus.GaugeVec, value uint64, labels prometheus.Labels) error {
 	gauge, err := gaugeVec.GetMetricWith(labels)
 	if err != nil {
@@ -30,33 +27,45 @@ func gaugeSet(gaugeVec *prometheus.GaugeVec, value uint64, labels prometheus.Lab
 
 func registerGauge(registry *prometheus.Registry) map[counterMetrics]prometheus.Collector {
 	m := make(map[counterMetrics]prometheus.Collector)
-	m[GaugePeer] =
-		prometheus.NewGaugeVec(prometheus.GaugeOpts{
-			Name: metricsPrefix + string(GaugePeer),
-			Help: "Peer counts per shard",
-		}, []string{LabelShards})
-	m[GaugeTorrent] =
-		prometheus.NewGaugeVec(prometheus.GaugeOpts{
-			Name: metricsPrefix + string(GaugeTorrent),
-			Help: "Torrent counts per shard",
-		}, []string{LabelShards})
+	peerGauge := prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: metricsPrefix + string(GaugePeer),
+		Help: "Peer counts per shard",
+	}, []string{LabelShards})
+	torrentGauge := prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: metricsPrefix + string(GaugeTorrent),
+		Help: "Torrent counts per shard",
+	}, []string{LabelShards})
+	m[GaugePeer] = peerGauge
+	m[GaugeTorrent] = torrentGauge
+
+	var (
+		mu         sync.Mutex
+		info       *common.StatisticInfo
+		fetchCount uint32 // fetch is a very expensive operation, so we only do it every 20 times
+	)
 	m[GaugeTorrentTotal] = prometheus.NewGaugeFunc(prometheus.GaugeOpts{
 		Name: metricsPrefix + string(GaugeTorrentTotal),
 		Help: "Total Torrent numbers",
 	}, func() float64 {
-		var err error
+		mu.Lock()
+		defer mu.Unlock()
 		if info == nil || fetchCount == 20 {
-			info, err = peer.GetPeerManager().GetStatistic(context.Background())
-			if err != nil {
+			pm := peer.GetPeerManager()
+			if pm == nil {
 				return 0
 			}
-			atomic.StoreUint32(&fetchCount, 0)
+			var err error
+			info, err = pm.GetStatistic(context.Background())
+			if err != nil || info == nil {
+				return 0
+			}
+			fetchCount = 0
 		} else {
-			atomic.AddUint32(&fetchCount, 1)
+			fetchCount++
 		}
 		for s, v := range info.Shards {
-			_ = gaugeSet(m[GaugePeer].(*prometheus.GaugeVec), v.TotalPeers, prometheus.Labels{LabelShards: s})
-			_ = gaugeSet(m[GaugeTorrent].(*prometheus.GaugeVec), v.TotalTorrents, prometheus.Labels{LabelShards: s})
+			_ = gaugeSet(peerGauge, v.TotalPeers, prometheus.Labels{LabelShards: s})
+			_ = gaugeSet(torrentGauge, v.TotalTorrents, prometheus.Labels{LabelShards: s})
 		}
 		return float64(info.TotalTorrents)
 	})

@@ -8,9 +8,7 @@ import (
 	"github.com/PBH-BTN/trunker/biz/services/peer/common"
 	"github.com/PBH-BTN/trunker/kitex_gen/pbh/btn/trunker"
 	"github.com/PBH-BTN/trunker/service/metrics"
-	"github.com/PBH-BTN/trunker/utils/bittorrent"
 	"github.com/bytedance/gg/gslice"
-	"github.com/bytedance/gopkg/util/gopool"
 )
 
 // TrunkerServiceImpl implements the last service interface defined in the IDL.
@@ -39,12 +37,7 @@ func (s *TrunkerServiceImpl) Announce(ctx context.Context, request *trunker.Anno
 	if err != nil {
 		return nil, err
 	}
-	gopool.CtxGo(ctx, func() {
-		metrics.EmitCounter(metrics.CounterAnnounce, 1, map[string]string{
-			metrics.LabelSource: sourceToMetrics(request.Source),
-			metrics.LabelClient: bittorrent.ParsePeerID(request.PeerId),
-		})
-	})
+	metrics.RecordAnnounce(sourceToMetrics(request.Source), request.PeerId)
 	return &trunker.AnnounceResponse{Peers: gslice.Map(resp, peerCommonToIDL)}, nil
 }
 
