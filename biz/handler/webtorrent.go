@@ -139,6 +139,7 @@ func handleWSAnnounce(ctx context.Context, msg []byte, c *app.RequestContext, co
 	req.Conn = conn
 	req.Type = model.PeerTypeWebtorrent
 	req.Source = model.SourceWS
+	req.PeerEvent = model.ParsePeerEvent(req.Event)
 	res, err := peer.GetWSManager().HandleAnnouncePeer(ctx, &req)
 	if err != nil {
 		return err

@@ -201,3 +201,7 @@ func (m *MuxLocalManager) GetIPFilterStats() *common.IPFilterStats {
 		InterfaceName:  stats.InterfaceName,
 	}
 }
+
+func (m *MuxLocalManager) BanManager() *ban.Manager {
+	return m.ban
+}

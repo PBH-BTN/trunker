@@ -23,12 +23,12 @@ import (
 
 func Init() {
 	config.Init()
-	if config.AppConfig.Tracker.WSServer.Enable {
-		websocket.InitWSMuxLocalManager()
-	}
 	initPprof()
 	metrics.Init()
 	peer.InitPeerManager()
+	if config.AppConfig.Tracker.WSServer.Enable {
+		websocket.InitWSMuxLocalManager(peer.GetBanManager())
+	}
 	if config.AppConfig.Tracker.UDPServer.Enable {
 		go initUDPServer()
 	}

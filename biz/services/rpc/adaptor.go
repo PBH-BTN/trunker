@@ -28,9 +28,9 @@ func announceRequestIDLToCommon(req *trunker.AnnounceRequest) *model.AnnounceReq
 			NumWant:    int(req.NumWant),
 			Type:       model.PeerType(req.Type),
 			Compact:    int8(gcond.If(req.Compact, 1, 0)),
-			Event:      req.Event.String(),
 		},
-		Source: model.Source(req.Source),
+		PeerEvent: model.PeerEventFromInt(int64(req.Event)),
+		Source:    model.Source(req.Source),
 		Offers: gslice.Map(req.Offers, func(o *trunker.Offer) *model.Offer {
 			return &model.Offer{
 				OfferID: o.OfferId,

@@ -136,7 +136,7 @@ func (m *manager) HandleAnnouncePeer(_ context.Context, req *model.AnnounceReque
 		Downloaded: gcond.If(req.Downloaded >= 0, uint64(req.Downloaded), 0),
 		Offers:     req.Offers,
 		LastSeen:   uint32(time.Now().Unix()),
-		Event:      common.ParsePeerEvent(req.Event),
+		Event:      req.ResolvedEvent(),
 	}
 	if !common.DisableSaveUA() && req.UserAgent != "" {
 		peer.SetUserAgent(req.UserAgent)

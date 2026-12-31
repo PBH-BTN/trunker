@@ -3,124 +3,146 @@ package ban
 import (
 	"bufio"
 	"encoding/hex"
+	"errors"
 	"io"
 	"os"
 	"sync"
+	"sync/atomic"
 
-	"github.com/PBH-BTN/trunker/utils/conv"
-	"github.com/bits-and-blooms/bloom/v3"
 	"github.com/bytedance/gopkg/util/logger"
 	"github.com/cloudwego/hertz/pkg/common/hlog"
 )
 
-type banItem struct {
-	m      sync.RWMutex
-	filter *bloom.BloomFilter
-	cap    uint
-	count  uint
-	store  *os.File
-}
+const banKeyLen = 20
 
-const defaultFilterCap = 32
+// banKey is a pointer-free 20-byte key (info_hash or peer_id) so map[banKey]struct{}
+// buckets are noscan for GC and lookups require zero allocations.
+type banKey [banKeyLen]byte
+
+var ErrInvalidBanTargetLength = errors.New("invalid ban target length")
+
+type banItem struct {
+	mu    sync.Mutex
+	set   atomic.Pointer[map[banKey]struct{}]
+	store *os.File
+}
 
 func newBanItem(storeName string) (*banItem, error) {
 	store, err := os.OpenFile(storeName, os.O_CREATE|os.O_RDWR|os.O_APPEND, 0644)
 	if err != nil {
 		return nil, err
 	}
-	filter := bloom.NewWithEstimates(defaultFilterCap, 0.01)
+	loaded := make(map[banKey]struct{})
 	scanner := bufio.NewScanner(store)
 	for scanner.Scan() {
 		raw := scanner.Text()
-		decodeString, err := hex.DecodeString(raw)
+		decoded, err := hex.DecodeString(raw)
 		if err != nil {
 			logger.Error("decode string error: ", err.Error())
-			break
+			continue
 		}
-		if len(decodeString) == 20 {
-			filter.Add(decodeString)
+		if len(decoded) == banKeyLen {
+			var k banKey
+			copy(k[:], decoded)
+			loaded[k] = struct{}{}
 		} else {
-			logger.Errorf("decode string length error: %d,raw:%s", len(decodeString), raw)
-		}
-	}
-	return &banItem{
-		m:      sync.RWMutex{},
-		filter: filter,
-		cap:    defaultFilterCap,
-		count:  0,
-		store:  store,
-	}, nil
-}
-
-func (i *banItem) test(target []byte) bool {
-	i.m.RLock()
-	defer i.m.RUnlock()
-	return i.filter.Test(target)
-}
-
-func (i *banItem) clear() {
-	i.m.Lock()
-	defer i.m.Unlock()
-	i.filter = bloom.NewWithEstimates(defaultFilterCap, 0.01)
-	i.cap = defaultFilterCap
-	i.count = 0
-	// clear file
-	_ = i.store.Truncate(0)
-	_, _ = i.store.Seek(0, io.SeekStart)
-}
-
-func (i *banItem) add(target string) error {
-	i.m.Lock()
-	defer i.m.Unlock()
-	if i.count+1 >= i.cap {
-		// add with grow
-		i.cap *= 2                         // double the cap
-		currentBanlist, err := i.readBan() // read current ban list
-		if err != nil {
-			hlog.Errorf("read ban list error: %s", err.Error())
-			return err
-		}
-		newFilter := bloom.NewWithEstimates(i.cap, 0.01)
-		for _, v := range currentBanlist {
-			newFilter.Add(conv.UnsafeStringToBytes(v)) // migrate old ban list
-		}
-		newFilter.Add(conv.UnsafeStringToBytes(target)) // add current
-		i.filter = newFilter
-	} else {
-		i.filter.Add(conv.UnsafeStringToBytes(target))
-	}
-	i.count++
-	_, err := i.store.WriteString(hex.EncodeToString(conv.UnsafeStringToBytes(target)) + "\n")
-	if err != nil {
-		hlog.Errorf("write ban list error: %s", err.Error())
-		return err
-	}
-	return i.store.Sync()
-}
-
-func (i *banItem) readBan() ([]string, error) {
-	keys := make([]string, 0, i.count)
-	_, err := i.store.Seek(0, io.SeekStart)
-	if err != nil {
-		return nil, err
-	}
-	scanner := bufio.NewScanner(i.store)
-	for scanner.Scan() {
-		raw := scanner.Text()
-		decodeString, err := hex.DecodeString(raw)
-		if err != nil {
-			logger.Error("decode string error: ", err.Error())
-			break
-		}
-		if len(decodeString) == 20 {
-			keys = append(keys, string(decodeString))
-		} else {
-			logger.Errorf("decode string length error: %d,raw:%s", len(decodeString), raw)
+			logger.Errorf("decode string length error: %d,raw:%s", len(decoded), raw)
 		}
 	}
 	if err := scanner.Err(); err != nil {
+		_ = store.Close()
 		return nil, err
 	}
 
-	return keys, nil
+	item := &banItem{store: store}
+	if len(loaded) > 0 {
+		item.set.Store(&loaded)
+	}
+	return item, nil
+}
+
+func (i *banItem) testString(target string) bool {
+	m := i.set.Load()
+	if m == nil || len(target) != banKeyLen {
+		return false
+	}
+	var k banKey
+	copy(k[:], target)
+	_, ok := (*m)[k]
+	return ok
+}
+
+func (i *banItem) clear() {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	i.set.Store(nil)
+	if i.store != nil {
+		_ = i.store.Truncate(0)
+		_, _ = i.store.Seek(0, io.SeekStart)
+	}
+}
+
+func (i *banItem) add(target string) error {
+	if len(target) != banKeyLen {
+		return ErrInvalidBanTargetLength
+	}
+	var k banKey
+	copy(k[:], target)
+
+	i.mu.Lock()
+	defer i.mu.Unlock()
+
+	old := i.set.Load()
+	if old != nil {
+		if _, exists := (*old)[k]; exists {
+			return nil
+		}
+	}
+
+	if i.store != nil {
+		var line [banKeyLen*2 + 1]byte
+		hex.Encode(line[:banKeyLen*2], k[:])
+		line[banKeyLen*2] = '\n'
+		if _, err := i.store.Write(line[:]); err != nil {
+			hlog.Errorf("write ban list error: %s", err.Error())
+			return err
+		}
+		if err := i.store.Sync(); err != nil {
+			hlog.Errorf("sync ban list error: %s", err.Error())
+			return err
+		}
+	}
+
+	oldLen := 0
+	if old != nil {
+		oldLen = len(*old)
+	}
+	next := make(map[banKey]struct{}, oldLen+1)
+	if old != nil {
+		for existing := range *old {
+			next[existing] = struct{}{}
+		}
+	}
+	next[k] = struct{}{}
+	i.set.Store(&next)
+	return nil
+}
+
+func (i *banItem) count() int {
+	m := i.set.Load()
+	if m == nil {
+		return 0
+	}
+	return len(*m)
+}
+
+func (i *banItem) close() error {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	if i.store != nil {
+		err := i.store.Close()
+		i.store = nil
+		return err
+	}
+	return nil
 }

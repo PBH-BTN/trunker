@@ -11,13 +11,22 @@ func announceRequestCommonToIDL(req *model.AnnounceRequest) *trunker.AnnounceReq
 	if req == nil {
 		return nil
 	}
+	ipv4, ipv6 := req.IPv4, req.IPv6
+	if req.IP == "" && ipv4 == "" && ipv6 == "" && req.Addr.IsValid() {
+		addr := req.Addr.Unmap()
+		if addr.Is4() {
+			ipv4 = addr.String()
+		} else if addr.Is6() {
+			ipv6 = addr.String()
+		}
+	}
 	return &trunker.AnnounceRequest{
 		InfoHash:   req.InfoHash,
 		PeerId:     req.PeerID,
 		Ip:         req.IP,
 		Port:       int32(req.Port),
-		Ipv4:       req.IPv4,
-		Ipv6:       req.IPv6,
+		Ipv4:       ipv4,
+		Ipv6:       ipv6,
 		ClientIp:   req.ClientIP,
 		Uploaded:   req.Uploaded,
 		Downloaded: req.Downloaded,
@@ -26,7 +35,7 @@ func announceRequestCommonToIDL(req *model.AnnounceRequest) *trunker.AnnounceReq
 		Type:       trunker.PeerType(req.Type),
 		Compact:    req.Compact == 1,
 		Source:     trunker.Source(req.Source),
-		Event:      trunker.PeerEvent(common.ParsePeerEvent(req.Event)),
+		Event:      trunker.PeerEvent(req.ResolvedEvent()),
 		Offers: gslice.Map(req.Offers, func(o *model.Offer) *trunker.Offer {
 			return &trunker.Offer{
 				OfferId: o.OfferID,

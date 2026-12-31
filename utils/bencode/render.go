@@ -13,6 +13,10 @@ type BencodeRender struct {
 	Data any
 }
 
+type FastAppendBencode interface {
+	AppendBencode(dst []byte) []byte
+}
+
 type FastBencode interface {
 	Bencode(w io.Writer) error
 }
@@ -27,7 +31,12 @@ var (
 
 func (r BencodeRender) Render(resp *protocol.Response) error {
 	r.WriteContentType(resp)
-	if t, ok := r.Data.(FastBencode); ok { // fast path
+	if t, ok := r.Data.(FastAppendBencode); ok { // zero-alloc fast path
+		buf := resp.BodyBuffer()
+		buf.B = t.AppendBencode(buf.B)
+		return nil
+	}
+	if t, ok := r.Data.(FastBencode); ok { // legacy fast path
 		return t.Bencode(resp.BodyWriter())
 	}
 	// fallback

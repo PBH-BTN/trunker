@@ -1,7 +1,6 @@
 package udp_server
 
 import (
-	"bytes"
 	"encoding/binary"
 	"net"
 	"net/netip"
@@ -117,8 +116,13 @@ func (s *UDPServer) handleConnection(remote net.Addr, tid uint32, conn gnet.Conn
 
 func responseError(c gnet.Conn, tid uint32, err error) {
 	reason := err.Error()
-	buf := bytes.NewBuffer(make([]byte, 0, 8+len(reason)))
-	writeHeader(buf, ActionError, tid)
-	buf.WriteString(reason)
-	_, _ = c.Write(buf.Bytes())
+	bp := getUDPRespBuf(8 + len(reason))
+	defer putUDPRespBuf(bp)
+
+	out := *bp
+	out = binary.BigEndian.AppendUint32(out, ActionError)
+	out = binary.BigEndian.AppendUint32(out, tid)
+	out = append(out, reason...)
+	*bp = out
+	_, _ = c.Write(out)
 }

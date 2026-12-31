@@ -323,9 +323,14 @@ func (m *Manager) HandleAnnouncePeer(_ context.Context, req *model.AnnounceReque
 	if err != nil {
 		return nil, err
 	}
-	addr, err := common.ResolvePeerAddr(req.IP, req.IPv4, req.IPv6, req.ClientIP, common.UseAnnounceIP())
-	if err != nil {
-		return nil, err
+	addr := req.Addr
+	if addr.IsValid() {
+		addr = addr.Unmap()
+	} else {
+		addr, err = common.ResolvePeerAddr(req.IP, req.IPv4, req.IPv6, req.ClientIP, common.UseAnnounceIP())
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	now := time.Now().Unix()
@@ -334,7 +339,7 @@ func (m *Manager) HandleAnnouncePeer(_ context.Context, req *model.AnnounceReque
 		addr,
 		uint16(req.Port),
 		req.Left == 0,
-		common.ParsePeerEvent(req.Event),
+		req.ResolvedEvent(),
 		req.Source,
 		uint32(now),
 	)
