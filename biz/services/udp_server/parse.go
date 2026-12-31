@@ -1,12 +1,12 @@
 package udp_server
 
 import (
-	"bytes"
 	"encoding/binary"
-	"net"
+	"net/netip"
+	"sync"
 
 	"github.com/PBH-BTN/trunker/biz/model"
-	"github.com/PBH-BTN/trunker/biz/services/peer/common"
+	"github.com/PBH-BTN/trunker/utils/conv"
 )
 
 const ProtocolID = uint64(0x41727101980)
@@ -17,6 +17,53 @@ const (
 	ActionScrape   = uint32(2)
 	ActionError    = uint32(3)
 )
+
+const (
+	udpRespBufDefaultCap = 2048
+	udpRespBufMaxPoolCap = 64 * 1024
+)
+
+var udpRespBufPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, 0, udpRespBufDefaultCap)
+		return &b
+	},
+}
+
+func getUDPRespBuf(minCap int) *[]byte {
+	bp := udpRespBufPool.Get().(*[]byte)
+	if cap(*bp) < minCap {
+		*bp = make([]byte, 0, minCap)
+	} else {
+		*bp = (*bp)[:0]
+	}
+	return bp
+}
+
+func putUDPRespBuf(bp *[]byte) {
+	if cap(*bp) <= udpRespBufMaxPoolCap {
+		*bp = (*bp)[:0]
+		udpRespBufPool.Put(bp)
+	}
+}
+
+// parseUDPEvent maps BEP 15 event codes (0: none, 1: completed, 2: started, 3: stopped)
+// to model.PeerEvent. Event 0 (none) maps to PeerEventStarted to preserve existing behavior
+// for periodic announces / clients that omit event.
+func parseUDPEvent(raw uint32) model.PeerEvent {
+	switch raw {
+	case 0: // none
+		return model.PeerEventStarted
+	case 1:
+		return model.PeerEventCompleted
+	case 2:
+		return model.PeerEventStarted
+	case 3:
+		return model.PeerEventStopped
+	default:
+		return model.PeerEventUnknown
+	}
+}
 
 /*
 announce request:
@@ -36,45 +83,45 @@ Offset  Size    Name    Value
 92      32-bit integer  num_want        -1 // default
 96      16-bit integer  port
 */
-func parseAnnounceRequestV4(buf []byte) *model.AnnounceRequest {
-	req := &model.AnnounceRequest{}
-	req.InfoHash = string(buf[0:20])
-	req.PeerID = string(buf[20:40])
+
+// parseAnnounceRequestV4 parses an IPv4 BEP 15 announce body (starting at info_hash) into req.
+// req.InfoHash and req.PeerID alias buf via conv.UnsafeBytesToString and must not outlive buf.
+func parseAnnounceRequestV4(req *model.AnnounceRequest, buf []byte, remoteAddr netip.Addr, useAnnounceIP bool) {
+	req.InfoHash = conv.UnsafeBytesToString(buf[0:20])
+	req.PeerID = conv.UnsafeBytesToString(buf[20:40])
 	req.Downloaded = int64(binary.BigEndian.Uint64(buf[40:48]))
 	req.Left = int64(binary.BigEndian.Uint64(buf[48:56]))
 	req.Uploaded = int64(binary.BigEndian.Uint64(buf[56:64]))
-	event := common.PeerEvent(binary.BigEndian.Uint32(buf[64:68]))
-	if event == common.PeerEvent_Unknown { // some client not implemented event
-		event = common.PeerEvent_Started
+	req.PeerEvent = parseUDPEvent(binary.BigEndian.Uint32(buf[64:68]))
+	addr := remoteAddr
+	if useAnnounceIP {
+		if announced := netip.AddrFrom4([4]byte(buf[68:72])); !announced.IsUnspecified() {
+			addr = announced
+		}
 	}
-	req.Event = event.String()
-	req.IPv4 = net.IP(buf[68:72]).String()
+	req.Addr = addr
 	// key ignored 72:76
 	req.NumWant = int(binary.BigEndian.Uint32(buf[76:80]))
 	req.Port = int(binary.BigEndian.Uint16(buf[80:82]))
-	return req
 }
 
-func parseAnnounceRequestV6(buf []byte) *model.AnnounceRequest {
-	req := &model.AnnounceRequest{}
-	req.InfoHash = string(buf[0:20])
-	req.PeerID = string(buf[20:40])
+// parseAnnounceRequestV6 parses an IPv6 BEP 15 announce body (starting at info_hash) into req.
+// req.InfoHash and req.PeerID alias buf via conv.UnsafeBytesToString and must not outlive buf.
+func parseAnnounceRequestV6(req *model.AnnounceRequest, buf []byte, remoteAddr netip.Addr, useAnnounceIP bool) {
+	req.InfoHash = conv.UnsafeBytesToString(buf[0:20])
+	req.PeerID = conv.UnsafeBytesToString(buf[20:40])
 	req.Downloaded = int64(binary.BigEndian.Uint64(buf[40:48]))
 	req.Left = int64(binary.BigEndian.Uint64(buf[48:56]))
 	req.Uploaded = int64(binary.BigEndian.Uint64(buf[56:64]))
-	event := common.PeerEvent(binary.BigEndian.Uint32(buf[64:68]))
-	if event == common.PeerEvent_Unknown { // some client not implemented event
-		event = common.PeerEvent_Started
+	req.PeerEvent = parseUDPEvent(binary.BigEndian.Uint32(buf[64:68]))
+	addr := remoteAddr
+	if useAnnounceIP {
+		if announced := netip.AddrFrom16([16]byte(buf[68:84])); !announced.IsUnspecified() && !announced.Is4In6() {
+			addr = announced
+		}
 	}
-	req.Event = event.String()
-	req.IPv6 = net.IP(buf[68:84]).String()
+	req.Addr = addr
 	// key ignored 84:88
 	req.NumWant = int(binary.BigEndian.Uint32(buf[88:92]))
 	req.Port = int(binary.BigEndian.Uint16(buf[92:94]))
-	return req
-}
-
-func writeHeader(buf *bytes.Buffer, action uint32, tid uint32) {
-	_ = binary.Write(buf, binary.BigEndian, action)
-	_ = binary.Write(buf, binary.BigEndian, tid)
 }

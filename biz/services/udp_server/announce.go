@@ -1,84 +1,103 @@
 package udp_server
 
 import (
-	"bytes"
 	"context"
 	"encoding/binary"
 	"errors"
 	"net"
+	"net/netip"
 
 	"github.com/PBH-BTN/trunker/biz/config"
 	"github.com/PBH-BTN/trunker/biz/model"
-	"github.com/PBH-BTN/trunker/biz/services/peer"
+	"github.com/PBH-BTN/trunker/biz/services/peer/common"
 	"github.com/PBH-BTN/trunker/service/metrics"
+	"github.com/PBH-BTN/trunker/utils/conv"
 	"github.com/bytedance/gopkg/lang/fastrand"
 	"github.com/cloudwego/hertz/pkg/common/hlog"
 	"github.com/panjf2000/gnet/v2"
 )
 
+var v4MappedPrefix = [12]byte{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff}
+
+func appendAnnounceResponse(dst []byte, tid, interval, leechers, seeders uint32, peers []common.Peer, isIPv6 bool) []byte {
+	dst = binary.BigEndian.AppendUint32(dst, ActionAnnounce)
+	dst = binary.BigEndian.AppendUint32(dst, tid)
+	dst = binary.BigEndian.AppendUint32(dst, interval)
+	dst = binary.BigEndian.AppendUint32(dst, leechers)
+	dst = binary.BigEndian.AppendUint32(dst, seeders)
+	for i := range peers {
+		p := &peers[i]
+		if !p.HasValidAddr() {
+			continue
+		}
+		if isIPv6 {
+			if p.IsIPv6() {
+				dst = append(dst, p.Compact[:18]...)
+			} else {
+				dst = append(dst, v4MappedPrefix[:]...)
+				dst = append(dst, p.Compact[:6]...)
+			}
+		} else if !p.IsIPv6() {
+			dst = append(dst, p.Compact[:6]...)
+		}
+	}
+	return dst
+}
+
 func (s *UDPServer) handleAnnounce(ctx context.Context, remote *net.UDPAddr, tid uint32, c gnet.Conn, b []byte) error {
-	var req *model.AnnounceRequest
-	isIPv6 := false
-	if remote.IP.To4() != nil {
+	remoteAddr, ok := netip.AddrFromSlice(remote.IP)
+	if !ok {
+		return errors.New("invalid remote address")
+	}
+	remoteAddr = remoteAddr.Unmap()
+	isIPv6 := remoteAddr.Is6()
+	useAnnounceIP := common.UseAnnounceIP()
+
+	var req model.AnnounceRequest
+	if !isIPv6 {
 		if len(b) < 82 {
 			return errors.New("invalid announce request")
 		}
-		req = parseAnnounceRequestV4(b)
-		if req.IPv4 == net.IPv4zero.String() { // some client may not announce ip
-			req.IPv4 = remote.IP.String()
-		}
+		parseAnnounceRequestV4(&req, b, remoteAddr, useAnnounceIP)
 	} else {
-		isIPv6 = true
 		if len(b) < 94 {
 			if len(b) >= 82 { // some client send v4 packet to v6, such as qbittorrent
-				req = parseAnnounceRequestV4(b)
-				req.IPv4 = ""
-				req.IPv6 = remote.IP.String()
+				parseAnnounceRequestV4(&req, b, remoteAddr, false)
 			} else {
 				return errors.New("invalid announce request")
 			}
 		} else {
-			req = parseAnnounceRequestV6(b)
-			if req.IPv6 == net.IPv6zero.String() {
-				req.IPv6 = remote.IP.String()
-			}
+			parseAnnounceRequestV6(&req, b, remoteAddr, useAnnounceIP)
 		}
 	}
 	req.ClientIP = remote.IP
 	req.Type = model.PeerTypeBittorrent
 	req.Source = model.SourceUDP
 	metrics.RecordAnnounce(metrics.SourceUDP, req.PeerID)
-	res, err := peer.GetPeerManager().HandleAnnouncePeer(ctx, req)
+	mgr := s.getPeerManager()
+	res, err := mgr.HandleAnnouncePeer(ctx, &req)
 	if err != nil {
 		return err
 	}
-	scrape, err := peer.GetPeerManager().Scrape(ctx, req.InfoHash)
+	scrape, err := mgr.Scrape(ctx, req.InfoHash)
 	if err != nil {
 		return err
 	}
-	buf := bytes.NewBuffer(make([]byte, 0, 8+12+len(res)*18))
-	writeHeader(buf, ActionAnnounce, tid)                                                                       // 8
-	_ = binary.Write(buf, binary.BigEndian, uint32(config.AppConfig.Tracker.TTL+int64(fastrand.Intn(201)-100))) // interval 4
-	_ = binary.Write(buf, binary.BigEndian, uint32(scrape.Incomplete))                                          // leechers 4
-	_ = binary.Write(buf, binary.BigEndian, uint32(scrape.Seeder))                                              // seeders 4
-	var v4MappedPrefix = [12]byte{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff}
-	for i := range res {
-		p := &res[i]
-		if !p.HasValidAddr() {
-			continue
-		}
-		if isIPv6 {
-			if p.IsIPv6() {
-				buf.Write(p.Compact[:18])
-			} else {
-				buf.Write(v4MappedPrefix[:])
-				buf.Write(p.Compact[:6])
-			}
-		} else if !p.IsIPv6() {
-			buf.Write(p.Compact[:6])
-		}
+	var ttl int64
+	if config.AppConfig != nil {
+		ttl = config.AppConfig.Tracker.TTL
 	}
-	_, err = c.Write(buf.Bytes())
+	interval := uint32(max(int64(0), ttl+int64(fastrand.Intn(201)-100)))
+	peerCap := len(res) * 6
+	if isIPv6 {
+		peerCap = len(res) * 18
+	}
+	bp := getUDPRespBuf(20 + peerCap)
+	defer putUDPRespBuf(bp)
+
+	out := appendAnnounceResponse(*bp, tid, interval, uint32(scrape.Incomplete), uint32(scrape.Seeder), res, isIPv6)
+	*bp = out
+	_, err = c.Write(out)
 	if err != nil {
 		hlog.CtxErrorf(ctx, "failed to write to connection:%s", err.Error())
 		return nil
@@ -88,22 +107,25 @@ func (s *UDPServer) handleAnnounce(ctx context.Context, remote *net.UDPAddr, tid
 
 func (s *UDPServer) handleScrape(ctx context.Context, tid uint32, conn gnet.Conn, buf []byte) error {
 	n := len(buf)
-	infoHash := make([]string, 0, n/20)
-	for i := 20; i <= n; i += 20 {
-		infoHash = append(infoHash, string(buf[i-20:i]))
-	}
-	res := bytes.NewBuffer(make([]byte, 0, 8+len(infoHash)*12))
-	writeHeader(res, ActionScrape, tid)
-	for _, hash := range infoHash {
-		scrape, err := peer.GetPeerManager().Scrape(ctx, hash)
+	mgr := s.getPeerManager()
+	bp := getUDPRespBuf(8 + (n/20)*12)
+	defer putUDPRespBuf(bp)
+
+	out := *bp
+	out = binary.BigEndian.AppendUint32(out, ActionScrape)
+	out = binary.BigEndian.AppendUint32(out, tid)
+	for i := 0; i+20 <= n; i += 20 {
+		scrape, err := mgr.Scrape(ctx, conv.UnsafeBytesToString(buf[i:i+20]))
 		if err != nil {
+			*bp = out
 			return err
 		}
-		_ = binary.Write(res, binary.BigEndian, uint32(scrape.Seeder))     // seeders 4
-		_ = binary.Write(res, binary.BigEndian, uint32(scrape.Complete))   // completed 4
-		_ = binary.Write(res, binary.BigEndian, uint32(scrape.Incomplete)) // leechers 4
+		out = binary.BigEndian.AppendUint32(out, uint32(scrape.Seeder))     // seeders 4
+		out = binary.BigEndian.AppendUint32(out, uint32(scrape.Complete))   // completed 4
+		out = binary.BigEndian.AppendUint32(out, uint32(scrape.Incomplete)) // leechers 4
 	}
-	_, err := conn.Write(res.Bytes())
+	*bp = out
+	_, err := conn.Write(out)
 	if err != nil {
 		hlog.CtxErrorf(ctx, "failed to write to connection:%s", err.Error())
 		return nil

@@ -380,37 +380,15 @@ func PeersToCompact(peerList []Peer) ([]byte, []byte) {
 	return peers, peers6
 }
 
-type PeerEvent int8
+type PeerEvent = model.PeerEvent
 
 const (
-	PeerEvent_Unknown PeerEvent = iota
-	PeerEvent_Started
-	PeerEvent_Stopped
-	PeerEvent_Completed
+	PeerEvent_Unknown   = model.PeerEventUnknown
+	PeerEvent_Started   = model.PeerEventStarted
+	PeerEvent_Stopped   = model.PeerEventStopped
+	PeerEvent_Completed = model.PeerEventCompleted
 )
 
 func ParsePeerEvent(s string) PeerEvent {
-	switch s {
-	case "started":
-		return PeerEvent_Started
-	case "stopped":
-		return PeerEvent_Stopped
-	case "completed":
-		return PeerEvent_Completed
-	default:
-		return PeerEvent_Unknown
-	}
-}
-
-func (e PeerEvent) String() string {
-	switch e {
-	case PeerEvent_Started:
-		return "started"
-	case PeerEvent_Stopped:
-		return "stopped"
-	case PeerEvent_Completed:
-		return "completed"
-	default:
-		return "unknown"
-	}
+	return model.ParsePeerEvent(s)
 }

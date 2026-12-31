@@ -50,41 +50,36 @@ func Announce(ctx context.Context, c *app.RequestContext) {
 		req.NumWant = 50
 	}
 	req.Type = model.PeerTypeBittorrent
+	addr, err := common.ResolvePeerAddr(req.IP, req.IPv4, req.IPv6, req.ClientIP, common.UseAnnounceIP())
+	if err != nil {
+		bencode.ResponseErr(c, err)
+		return
+	}
 	scrape, err := peer.GetPeerManager().Scrape(ctx, req.InfoHash)
 	if err != nil {
 		bencode.ResponseErr(c, err)
 		return
 	}
-	res, err := peer.GetPeerManager().HandleAnnouncePeer(ctx, &model.AnnounceRequest{HttpAnnounceRequest: req, Source: model.SourceHTTP})
+	announceReq := model.AnnounceRequest{
+		HttpAnnounceRequest: req,
+		Source:              model.SourceHTTP,
+		Addr:                addr,
+		PeerEvent:           model.ParsePeerEvent(req.Event),
+	}
+	res, err := peer.GetPeerManager().HandleAnnouncePeer(ctx, &announceReq)
 	if err != nil {
 		bencode.ResponseErr(c, err)
 		return
 	}
-	if req.Compact == 0 {
-		peers := make([]*model.Peer, len(res))
-		for i := range res {
-			peers[i] = res[i].ToModel()
-		}
-		bencode.ResponseOk(c, model.AnnounceBasicResponse{
-			Interval:   config.AppConfig.Tracker.TTL + int64(fastrand.Intn(201)-100),
-			Peers:      peers,
-			ExternalIp: conv.UnsafeBytesToString(req.ClientIP),
-			Incomplete: scrape.Incomplete,
-			TrackerId:  config.AppConfig.Tracker.TrackerId,
-			Complete:   scrape.Complete,
-		})
-	} else {
-		peers, peers6 := common.PeersToCompact(res)
-		bencode.ResponseOk(c, bencode.FastBencode(&model.AnnounceCompactResponse{
-			Interval:   config.AppConfig.Tracker.TTL + int64(fastrand.Intn(201)-100),
-			Peers:      peers,
-			Peers6:     peers6,
-			ExternalIp: conv.UnsafeBytesToString(req.ClientIP),
-			TrackerId:  config.AppConfig.Tracker.TrackerId,
-			Complete:   scrape.Complete,
-			Incomplete: scrape.Incomplete,
-		}))
-	}
+	bencode.ResponseOkFast(c, common.AnnounceResponse{
+		Interval:   config.AppConfig.Tracker.TTL + int64(fastrand.Intn(201)-100),
+		Peers:      res,
+		ExternalIP: conv.UnsafeBytesToString(req.ClientIP),
+		TrackerID:  config.AppConfig.Tracker.TrackerId,
+		Complete:   scrape.Complete,
+		Incomplete: scrape.Incomplete,
+		Compact:    req.Compact != 0,
+	})
 }
 
 func Scrape(ctx context.Context, c *app.RequestContext) {

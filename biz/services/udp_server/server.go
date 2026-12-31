@@ -9,6 +9,7 @@ import (
 	"runtime/debug"
 	"time"
 
+	"github.com/PBH-BTN/trunker/biz/services/peer"
 	"github.com/PBH-BTN/trunker/service/metrics"
 	"github.com/cloudwego/hertz/pkg/common/hlog"
 	"github.com/panjf2000/gnet/v2"
@@ -18,9 +19,17 @@ type UDPServer struct {
 	gnet.BuiltinEventEngine
 
 	eng          gnet.Engine
-	connSecretK0 uint64       // immutable per-process SipHash-2-4 secret key half (k0)
-	connSecretK1 uint64       // immutable per-process SipHash-2-4 secret key half (k1)
-	nowUnix      func() int64 // optional test clock; nil uses time.Now().Unix()
+	connSecretK0 uint64           // immutable per-process SipHash-2-4 secret key half (k0)
+	connSecretK1 uint64           // immutable per-process SipHash-2-4 secret key half (k1)
+	nowUnix      func() int64     // optional test clock; nil uses time.Now().Unix()
+	peerManager  peer.PeerManager // optional test peer manager; nil uses peer.GetPeerManager()
+}
+
+func (s *UDPServer) getPeerManager() peer.PeerManager {
+	if s.peerManager != nil {
+		return s.peerManager
+	}
+	return peer.GetPeerManager()
 }
 
 func (s *UDPServer) OnBoot(eng gnet.Engine) (action gnet.Action) {

@@ -2,6 +2,7 @@ package model
 
 import (
 	"net"
+	"net/netip"
 )
 
 type HttpAnnounceRequest struct {
@@ -25,9 +26,23 @@ type HttpAnnounceRequest struct {
 // AnnounceRequest Bittorrent Announce Request https://wiki.theory.org/BitTorrent_Tracker_Protocol
 type AnnounceRequest struct {
 	HttpAnnounceRequest
-	Source Source   `json:"source" query:"source"`
-	Offers []*Offer `json:"offers" query:"offers"`
-	Conn   *Conn    `form:"-" json:"-" query:"-" header:"-"`
+	Source    Source     `json:"source" query:"source"`
+	Offers    []*Offer   `json:"offers" query:"offers"`
+	Conn      *Conn      `form:"-" json:"-" query:"-" header:"-"`
+	Addr      netip.Addr `form:"-" json:"-" query:"-" header:"-"`
+	PeerEvent PeerEvent  `form:"-" json:"-" query:"-" header:"-"`
+}
+
+// ResolvedEvent returns the pre-parsed PeerEvent if set, falling back to
+// parsing the raw Event string for callers that only populate HttpAnnounceRequest.Event.
+func (r *AnnounceRequest) ResolvedEvent() PeerEvent {
+	if r.PeerEvent != PeerEventUnknown {
+		return r.PeerEvent
+	}
+	if r.Event != "" {
+		return ParsePeerEvent(r.Event)
+	}
+	return PeerEventUnknown
 }
 
 type Source int8
@@ -44,6 +59,54 @@ const (
 	PeerTypeBittorrent PeerType = iota
 	PeerTypeWebtorrent
 )
+
+type PeerEvent int8
+
+const (
+	PeerEventUnknown PeerEvent = iota
+	PeerEventStarted
+	PeerEventStopped
+	PeerEventCompleted
+)
+
+func ParsePeerEvent(s string) PeerEvent {
+	switch s {
+	case "started":
+		return PeerEventStarted
+	case "stopped":
+		return PeerEventStopped
+	case "completed":
+		return PeerEventCompleted
+	default:
+		return PeerEventUnknown
+	}
+}
+
+func PeerEventFromInt(v int64) PeerEvent {
+	switch v {
+	case int64(PeerEventStarted):
+		return PeerEventStarted
+	case int64(PeerEventStopped):
+		return PeerEventStopped
+	case int64(PeerEventCompleted):
+		return PeerEventCompleted
+	default:
+		return PeerEventUnknown
+	}
+}
+
+func (e PeerEvent) String() string {
+	switch e {
+	case PeerEventStarted:
+		return "started"
+	case PeerEventStopped:
+		return "stopped"
+	case PeerEventCompleted:
+		return "completed"
+	default:
+		return "unknown"
+	}
+}
 
 type Peer struct {
 	ID   string `json:"id" bencode:"id"`
