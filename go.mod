@@ -4,7 +4,6 @@ go 1.26.0
 
 require (
 	github.com/DataDog/zstd v1.5.7
-	github.com/bits-and-blooms/bloom/v3 v3.7.3
 	github.com/bytedance/gg v1.2.0
 	github.com/bytedance/gopkg v0.2.0
 	github.com/bytedance/sonic v1.16.0
@@ -35,7 +34,6 @@ require (
 
 require (
 	github.com/beorn7/perks v1.0.1 // indirect
-	github.com/bits-and-blooms/bitset v1.30.3 // indirect
 	github.com/bytedance/sonic/loader v0.5.3 // indirect
 	github.com/c9s/goprocinfo v0.0.0-20210130143923-c95fcf8c64a8 // indirect
 	github.com/cespare/xxhash/v2 v2.3.0 // indirect

@@ -5,6 +5,7 @@ package ban
 import (
 	"fmt"
 	"net"
+	"net/netip"
 	"strconv"
 	"strings"
 
@@ -118,6 +119,15 @@ func (x *xdpIPFilter) TestIP(ip net.IP) bool {
 		return x.filter.TestIPv4(ip)
 	}
 	return x.filter.TestIPv6(ip)
+}
+
+// TestAddr skips application-layer lookup because XDP drops blocked IPs in the kernel.
+func (x *xdpIPFilter) TestAddr(_ netip.Addr) bool {
+	return false
+}
+
+func (x *xdpIPFilter) IsKernelFiltered() bool {
+	return true
 }
 
 func (x *xdpIPFilter) Clear() error {

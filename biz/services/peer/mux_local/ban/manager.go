@@ -3,8 +3,8 @@ package ban
 import (
 	"errors"
 	"net"
-
-	"github.com/PBH-BTN/trunker/utils/conv"
+	"net/netip"
+	"path/filepath"
 )
 
 var (
@@ -20,40 +20,54 @@ const (
 )
 
 type Manager struct {
-	infoHash *banItem
-	peerId   *banItem
-	ipFilter IPFilter
+	infoHash       *banItem
+	peerId         *banItem
+	ipFilter       IPFilter
+	skipAppIPCheck bool
 }
 
-// NewBanManager creates a new ban manager with InfoHash and PeerID filtering
+// NewBanManager creates a new ban manager with InfoHash and PeerID filtering.
 func NewBanManager() *Manager {
 	return NewBanManagerWithIP("")
 }
 
-// NewBanManagerWithIP creates a new ban manager with IP filtering support
-// ifaceName: network interface name for XDP (e.g., "eth0", "ens33")
-// If empty, IP filtering will use application-level fallback (or XDP will be disabled)
+// NewBanManagerWithIP creates a new ban manager with IP filtering support.
+// ifaceName: network interface name for XDP (e.g., "eth0", "ens33").
+// If empty, IP filtering will use application-level fallback (or XDP will be disabled).
 func NewBanManagerWithIP(ifaceName string) *Manager {
-	infoHash, err := newBanItem("banInfoHash.dat")
+	m, err := NewBanManagerInDir(".", ifaceName)
 	if err != nil {
 		panic(err)
 	}
-	peerId, err := newBanItem("banPeerId.dat")
+	return m
+}
+
+// NewBanManagerInDir creates a ban manager storing banInfoHash.dat and banPeerId.dat under dir.
+func NewBanManagerInDir(dir, ifaceName string) (*Manager, error) {
+	infoHash, err := newBanItem(filepath.Join(dir, "banInfoHash.dat"))
 	if err != nil {
-		panic(err)
+		return nil, err
+	}
+	peerId, err := newBanItem(filepath.Join(dir, "banPeerId.dat"))
+	if err != nil {
+		_ = infoHash.close()
+		return nil, err
 	}
 
 	// Initialize IP filter (XDP on Linux, fallback on other platforms)
 	ipFilter, err := NewIPFilter(ifaceName)
 	if err != nil {
-		panic(err)
+		_ = infoHash.close()
+		_ = peerId.close()
+		return nil, err
 	}
 
 	return &Manager{
-		infoHash: infoHash,
-		peerId:   peerId,
-		ipFilter: ipFilter,
-	}
+		infoHash:       infoHash,
+		peerId:         peerId,
+		ipFilter:       ipFilter,
+		skipAppIPCheck: ipFilter.IsKernelFiltered(),
+	}, nil
 }
 
 func (b *Manager) getItem(targetType banType) *banItem {
@@ -72,14 +86,14 @@ func (b *Manager) AddBan(targetType banType, target string) error {
 }
 
 func (b *Manager) Test(targetType banType, target string) bool {
-	return b.getItem(targetType).test(conv.UnsafeStringToBytes(target))
+	return b.getItem(targetType).testString(target)
 }
 
 func (b *Manager) Clear(targetType banType) {
 	b.getItem(targetType).clear()
 }
 
-// AddIPBan adds an IP address to the blocklist
+// AddIPBan adds an IP address to the blocklist.
 func (b *Manager) AddIPBan(ip string) error {
 	parsedIP := net.ParseIP(ip)
 	if parsedIP == nil {
@@ -88,7 +102,7 @@ func (b *Manager) AddIPBan(ip string) error {
 	return b.ipFilter.AddIP(parsedIP)
 }
 
-// RemoveIPBan removes an IP address from the blocklist
+// RemoveIPBan removes an IP address from the blocklist.
 func (b *Manager) RemoveIPBan(ip string) error {
 	parsedIP := net.ParseIP(ip)
 	if parsedIP == nil {
@@ -97,9 +111,9 @@ func (b *Manager) RemoveIPBan(ip string) error {
 	return b.ipFilter.RemoveIP(parsedIP)
 }
 
-// TestIP checks if an IP address is blocked
-// Note: With XDP on Linux, blocked packets never reach application layer
-// This method is mainly for testing and compatibility
+// TestIP checks if an IP address is blocked.
+// Note: With XDP on Linux, blocked packets are dropped in the kernel; this method
+// directly queries the underlying filter for testing and diagnostics.
 func (b *Manager) TestIP(ip string) bool {
 	parsedIP := net.ParseIP(ip)
 	if parsedIP == nil {
@@ -108,25 +122,51 @@ func (b *Manager) TestIP(ip string) bool {
 	return b.ipFilter.TestIP(parsedIP)
 }
 
-// TestIPAddr checks if a net.IP is blocked
+// TestIPAddr checks if a client net.IP is blocked on the request hot path.
+// When XDP kernel filtering is active, application-layer IP checks are skipped entirely.
 func (b *Manager) TestIPAddr(ip net.IP) bool {
+	if b.skipAppIPCheck || len(ip) == 0 {
+		return false
+	}
 	return b.ipFilter.TestIP(ip)
 }
 
-// ClearIPBans removes all IP bans
+// TestNetipAddr checks if a client netip.Addr is blocked on the request hot path.
+// When XDP kernel filtering is active, application-layer IP checks are skipped entirely.
+func (b *Manager) TestNetipAddr(addr netip.Addr) bool {
+	if b.skipAppIPCheck {
+		return false
+	}
+	return b.ipFilter.TestAddr(addr)
+}
+
+// ClearIPBans removes all IP bans.
 func (b *Manager) ClearIPBans() error {
 	return b.ipFilter.Clear()
 }
 
-// GetIPFilterStats returns IP filter statistics
+// GetIPFilterStats returns IP filter statistics.
 func (b *Manager) GetIPFilterStats() *IPFilterStats {
 	return b.ipFilter.Stats()
 }
 
-// Close releases resources (important for XDP programs)
+// Close releases resources (important for XDP programs and open ban list files).
 func (b *Manager) Close() error {
+	var firstErr error
 	if b.ipFilter != nil {
-		return b.ipFilter.Close()
+		if err := b.ipFilter.Close(); err != nil && firstErr == nil {
+			firstErr = err
+		}
 	}
-	return nil
+	if b.infoHash != nil {
+		if err := b.infoHash.close(); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	if b.peerId != nil {
+		if err := b.peerId.close(); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	return firstErr
 }

@@ -18,14 +18,21 @@ type WebsocketMuxManager struct {
 }
 
 func NewWSMuxLocalManager(num int) *WebsocketMuxManager {
+	return NewWSMuxLocalManagerWithBan(num, nil)
+}
+
+func NewWSMuxLocalManagerWithBan(num int, banMgr *ban.Manager) *WebsocketMuxManager {
 	hlog.Info("websocket server enable, shard:", num)
 	list := make([]*manager, 0, num)
 	for i := 0; i < num; i++ {
 		list = append(list, newManager())
 	}
+	if banMgr == nil {
+		banMgr = ban.NewBanManager()
+	}
 	return &WebsocketMuxManager{
 		localList: list,
-		ban:       ban.NewBanManager(),
+		ban:       banMgr,
 	}
 }
 
@@ -48,8 +55,7 @@ func (m *WebsocketMuxManager) HandleAnnouncePeer(ctx context.Context, req *model
 		return nil, errors.New("banned peer_id")
 	}
 
-	// Check IP ban (application layer filtering)
-	// This ensures IP filtering works even when XDP is unavailable or falls back
+	// Check IP ban (application layer filtering; skipped automatically when XDP is active)
 	if req.ClientIP != nil && m.ban.TestIPAddr(req.ClientIP) {
 		hlog.CtxInfof(ctx, "client IP %s is banned", req.ClientIP.String())
 		return nil, errors.New("banned ip")
@@ -66,8 +72,12 @@ func (m *WebsocketMuxManager) Scrape(ctx context.Context, infoHash string) (*mod
 
 var wsManager *WebsocketMuxManager
 
-func InitWSMuxLocalManager() {
-	wsManager = NewWSMuxLocalManager(config.AppConfig.Tracker.WSServer.Shard)
+func InitWSMuxLocalManager(banMgr ...*ban.Manager) {
+	var shared *ban.Manager
+	if len(banMgr) > 0 {
+		shared = banMgr[0]
+	}
+	wsManager = NewWSMuxLocalManagerWithBan(config.AppConfig.Tracker.WSServer.Shard, shared)
 }
 
 func (m *WebsocketMuxManager) AnswerToPeer(ctx context.Context, infoHash string, peerID string, answerBody []byte) error {

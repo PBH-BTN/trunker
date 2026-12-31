@@ -7,6 +7,7 @@ import (
 	"github.com/PBH-BTN/trunker/biz/model"
 	"github.com/PBH-BTN/trunker/biz/services/peer/common"
 	muxlocal "github.com/PBH-BTN/trunker/biz/services/peer/mux_local"
+	"github.com/PBH-BTN/trunker/biz/services/peer/mux_local/ban"
 	"github.com/PBH-BTN/trunker/biz/services/peer/rpc"
 )
 
@@ -53,4 +54,12 @@ func InitPeerManager() {
 }
 func GetPeerManager() PeerManager {
 	return manager
+}
+
+// GetBanManager returns the shared ban.Manager owned by the active PeerManager, if any.
+func GetBanManager() *ban.Manager {
+	if provider, ok := manager.(interface{ BanManager() *ban.Manager }); ok {
+		return provider.BanManager()
+	}
+	return nil
 }
