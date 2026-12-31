@@ -354,3 +354,50 @@ func BenchmarkRecordAnnounce_OverflowOther(b *testing.B) {
 		RecordAnnounce(SourceHTTP, "-ZZ9999-aDF2_bJ-PlEs")
 	}
 }
+
+func TestMetrics_RecordAnnounceInvalidUTF8(t *testing.T) {
+	resetMetricsForTest(t, true, 3)
+
+	// Valid-length binary peer IDs containing invalid UTF-8 bytes must never panic.
+	invalidPeerIDs := []string{
+		"-A\xffB000-123456789012",
+		"-\x80\x81\x82\x83\x84\x85-123456789012",
+	}
+	for _, pid := range invalidPeerIDs {
+		RecordAnnounce(SourceHTTP, pid)
+		RecordAnnounce(SourceWebsocket, pid)
+	}
+
+	// Defense-in-depth: direct invalid UTF-8 client strings passed to recordClient/recordAnnounceSlow
+	// must map to "unknown" without panicking or consuming extra tracked-client slots.
+	st := activeState.Load()
+	require.NotNil(t, st)
+	st.recordClient(SourceHTTP, "-A\xffB000")
+	st.recordAnnounceSlow(SourceUDP, "-\xfe\xff")
+
+	known := *st.knownClientsSnap.Load()
+	assert.Len(t, known, 1, "only \"unknown\" should occupy a tracked-client slot")
+	_, hasUnknown := known[ClientUnknown]
+	assert.True(t, hasUnknown)
+
+	fams := gatherMap(t, GetRegistry())
+	ann := fams[metricsPrefix+string(CounterAnnounce)]
+	require.NotNil(t, ann)
+
+	for _, tc := range []struct {
+		source string
+		want   float64
+	}{
+		{"http", 3},
+		{"websocket", 2},
+		{"udp", 1},
+	} {
+		v, ok := findCounterValue(ann, map[string]string{LabelClient: ClientUnknown, LabelSource: tc.source})
+		assert.True(t, ok, "missing unknown series for source=%s", tc.source)
+		assert.Equal(t, tc.want, v, "unexpected unknown count for source=%s", tc.source)
+	}
+
+	assert.Equal(t, float64(0), testing.AllocsPerRun(1000, func() {
+		RecordAnnounce(SourceHTTP, "-A\xffB000-123456789012")
+	}), "invalid UTF-8 peer_id should hit cached unknown with 0 allocs")
+}

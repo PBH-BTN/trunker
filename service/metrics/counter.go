@@ -17,6 +17,7 @@ const (
 const (
 	DefaultMaxTrackedClients = 2048
 	ClientOther              = "other"
+	ClientUnknown            = "unknown"
 )
 
 type AnnounceSource int

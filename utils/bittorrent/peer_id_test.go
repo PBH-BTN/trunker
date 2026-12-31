@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/PBH-BTN/trunker/utils/conv"
 	"github.com/stretchr/testify/assert"
@@ -132,7 +133,7 @@ func parsePeerIDReference(peerIdRaw string) string {
 	if strings.HasPrefix(peerId, "-FD51") {
 		return "-FD51"
 	}
-	if common := refCommonClients.FindStringSubmatch(peerId); len(common) > 0 {
+	if common := refCommonClients.FindStringSubmatch(peerId); len(common) > 0 && utf8.ValidString(common[0]) {
 		return common[0][:len(common[0])-1]
 	}
 	if btSpirit := refBTSpiritClients.FindStringSubmatch(peerId); len(btSpirit) > 0 {
@@ -154,6 +155,26 @@ func parsePeerIDReference(peerIdRaw string) string {
 		return "12BS"
 	}
 	return "unknown"
+}
+
+func TestParsePeerID_InvalidUTF8(t *testing.T) {
+	cases := []struct {
+		peerID string
+		want   string
+	}{
+		{"-A\xffB000-123456789012", "unknown"},
+		{"-\x80\x81\x82\x83\x84\x85-123456789012", "unknown"},
+		{"-qbtShgaer\xffB00000000", "unknown"},
+		{"-E1p7Y\xff-j3\xc3pTr\xff", "-E1"},
+		{"-FD51]\xff-FdrWCsIvJAk4", "-FD51"},
+	}
+	for _, tc := range cases {
+		t.Run(fmt.Sprintf("%q", tc.peerID), func(t *testing.T) {
+			got := ParsePeerID(tc.peerID)
+			assert.True(t, utf8.ValidString(got), "expected valid UTF-8 for %q, got %q", tc.peerID, got)
+			assert.Equal(t, tc.want, got)
+		})
+	}
 }
 
 func TestParsePeerID_EdgeCases(t *testing.T) {
@@ -209,7 +230,9 @@ func TestParsePeerID_EdgeCases(t *testing.T) {
 
 	for _, s := range cases {
 		t.Run(fmt.Sprintf("%q", s), func(t *testing.T) {
-			assert.Equal(t, parsePeerIDReference(s), ParsePeerID(s))
+			got := ParsePeerID(s)
+			assert.True(t, utf8.ValidString(got), "expected valid UTF-8 for %q, got %q", s, got)
+			assert.Equal(t, parsePeerIDReference(s), got)
 		})
 	}
 }
@@ -223,7 +246,11 @@ func TestParsePeerID_DifferentialAgainstRegexp(t *testing.T) {
 		for _, m := range middles {
 			for _, sf := range suffixes {
 				s := p + m + sf
-				if got, want := ParsePeerID(s), parsePeerIDReference(s); got != want {
+				got, want := ParsePeerID(s), parsePeerIDReference(s)
+				if !utf8.ValidString(got) {
+					t.Fatalf("invalid UTF-8 for %q: got %q", s, got)
+				}
+				if got != want {
 					t.Fatalf("mismatch for %q: got %q, want %q", s, got, want)
 				}
 			}
@@ -252,7 +279,11 @@ func TestParsePeerID_DifferentialAgainstRegexp(t *testing.T) {
 			}
 		}
 		s := string(buf)
-		if got, want := ParsePeerID(s), parsePeerIDReference(s); got != want {
+		got, want := ParsePeerID(s), parsePeerIDReference(s)
+		if !utf8.ValidString(got) {
+			t.Fatalf("random invalid UTF-8 #%d for %q: got %q", i, s, got)
+		}
+		if got != want {
 			t.Fatalf("random mismatch #%d for %q: got %q, want %q", i, s, got, want)
 		}
 	}
@@ -278,7 +309,11 @@ func FuzzParsePeerID(f *testing.F) {
 		f.Add(s)
 	}
 	f.Fuzz(func(t *testing.T, s string) {
-		if got, want := ParsePeerID(s), parsePeerIDReference(s); got != want {
+		got, want := ParsePeerID(s), parsePeerIDReference(s)
+		if !utf8.ValidString(got) {
+			t.Fatalf("fuzz invalid UTF-8 for %q: got %q", s, got)
+		}
+		if got != want {
 			t.Fatalf("fuzz mismatch for %q: got %q, want %q", s, got, want)
 		}
 	})

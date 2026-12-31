@@ -45,7 +45,9 @@ func matchCommonClient(s string) (string, bool) {
 			return "", false
 		}
 		r, size := utf8.DecodeRuneInString(s[pos:])
-		if r == '-' {
+		// Reject invalid UTF-8 bytes to match original wasilibs/go-re2 behavior
+		// and ensure ParsePeerID never emits invalid UTF-8 Prometheus labels.
+		if r == '-' || (r == utf8.RuneError && size == 1) {
 			return "", false
 		}
 		pos += size

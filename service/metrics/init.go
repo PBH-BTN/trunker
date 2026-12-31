@@ -4,6 +4,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"unicode/utf8"
 
 	"github.com/PBH-BTN/trunker/biz/config"
 	"github.com/PBH-BTN/trunker/utils/bittorrent"
@@ -141,7 +142,13 @@ func RecordAnnounce(source AnnounceSource, peerID string) {
 	if st == nil || source < 0 || source >= announceSourceCount {
 		return
 	}
-	client := bittorrent.ParsePeerID(peerID)
+	st.recordClient(source, bittorrent.ParsePeerID(peerID))
+}
+
+func (st *metricsState) recordClient(source AnnounceSource, client string) {
+	if !utf8.ValidString(client) {
+		client = ClientUnknown
+	}
 	if m := st.announceCache[source].Load(); m != nil {
 		if c, ok := (*m)[client]; ok {
 			c.Inc()
@@ -163,6 +170,10 @@ func RecordAnnounce(source AnnounceSource, peerID string) {
 }
 
 func (st *metricsState) recordAnnounceSlow(source AnnounceSource, client string) {
+	if !utf8.ValidString(client) {
+		client = ClientUnknown
+	}
+
 	st.announceMu.Lock()
 	defer st.announceMu.Unlock()
 
@@ -174,13 +185,19 @@ func (st *metricsState) recordAnnounceSlow(source AnnounceSource, client string)
 
 	known := *st.knownClientsSnap.Load()
 	_, isKnown := known[client]
+	if !isKnown && len(known) >= st.maxTrackedClients {
+		st.capReached.Store(true)
+		st.otherAnnounceCounters[source].Inc()
+		return
+	}
+
+	client = strings.Clone(client)
+	c, err := st.announceVec.GetMetricWithLabelValues(client, source.String())
+	if err != nil {
+		return
+	}
+
 	if !isKnown {
-		if len(known) >= st.maxTrackedClients {
-			st.capReached.Store(true)
-			st.otherAnnounceCounters[source].Inc()
-			return
-		}
-		client = strings.Clone(client)
 		newKnown := make(map[string]struct{}, len(known)+1)
 		for k := range known {
 			newKnown[k] = struct{}{}
@@ -190,11 +207,8 @@ func (st *metricsState) recordAnnounceSlow(source AnnounceSource, client string)
 		if len(newKnown) >= st.maxTrackedClients {
 			st.capReached.Store(true)
 		}
-	} else {
-		client = strings.Clone(client)
 	}
 
-	c := st.announceVec.WithLabelValues(client, source.String())
 	newCache := make(map[string]prometheus.Counter, len(cur)+1)
 	for k, v := range cur {
 		newCache[k] = v
