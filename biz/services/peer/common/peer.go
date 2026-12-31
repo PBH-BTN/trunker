@@ -99,6 +99,16 @@ func ValidateOptionalIPs(ipv4, ipv6 string) error {
 }
 
 func ResolvePeerAddr(ip, ipv4, ipv6 string, clientIP net.IP, useAnnounceIP bool) (netip.Addr, error) {
+	var clientAddr netip.Addr
+	if len(clientIP) > 0 {
+		if a, ok := netip.AddrFromSlice(clientIP); ok {
+			clientAddr = a.Unmap()
+		}
+	}
+	return ResolvePeerAddrFromClient(ip, ipv4, ipv6, clientAddr, useAnnounceIP)
+}
+
+func ResolvePeerAddrFromClient(ip, ipv4, ipv6 string, clientAddr netip.Addr, useAnnounceIP bool) (netip.Addr, error) {
 	var v4, v6 netip.Addr
 	if ipv4 != "" {
 		if a, err := netip.ParseAddr(ipv4); err == nil {
@@ -129,10 +139,8 @@ func ResolvePeerAddr(ip, ipv4, ipv6 string, clientIP net.IP, useAnnounceIP bool)
 			return v6.Unmap(), nil
 		}
 	}
-	if len(clientIP) > 0 {
-		if a, ok := netip.AddrFromSlice(clientIP); ok {
-			return a.Unmap(), nil
-		}
+	if clientAddr.IsValid() {
+		return clientAddr.Unmap(), nil
 	}
 	return netip.Addr{}, nil
 }

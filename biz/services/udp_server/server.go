@@ -60,8 +60,7 @@ func classifyUDPError(err error) metrics.UDPErrorReason {
 }
 
 func (s *UDPServer) OnTraffic(conn gnet.Conn) gnet.Action {
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second*8)
-	defer cancel()
+	ctx := context.Background()
 	metricsOn := metrics.Enabled()
 	var start time.Time
 	if metricsOn {

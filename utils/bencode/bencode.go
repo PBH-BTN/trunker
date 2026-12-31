@@ -18,8 +18,8 @@ func ResponseOkFast[T FastAppendBencode](c *app.RequestContext, data T) {
 	buf.B = data.AppendBencode(buf.B)
 }
 
-func responseErr(c *app.RequestContext, err error, retry string) {
-	c.SetStatusCode(consts.StatusBadRequest)
+func responseErr(c *app.RequestContext, statusCode int, err error, retry string) {
+	c.SetStatusCode(statusCode)
 	c.Response.Header.SetContentType(consts.MIMETextPlainUTF8)
 	var trackerID string
 	if config.AppConfig != nil {
@@ -35,9 +35,13 @@ func responseErr(c *app.RequestContext, err error, retry string) {
 }
 
 func ResponseErr(c *app.RequestContext, err error) {
-	responseErr(c, err, "never")
+	responseErr(c, consts.StatusBadRequest, err, "never")
 }
 
 func ResponseErrWithRetry(c *app.RequestContext, err error) {
-	responseErr(c, err, "600")
+	responseErr(c, consts.StatusBadRequest, err, "600")
+}
+
+func ResponseErrStatusWithRetry(c *app.RequestContext, statusCode int, err error) {
+	responseErr(c, statusCode, err, "600")
 }
