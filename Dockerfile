@@ -17,7 +17,7 @@ FROM debian:stable-slim
 WORKDIR /app
 
 RUN apt-get update && \
-    apt-get install -y libre2-11 libelf1 && \
+    apt-get install -y libelf1 && \
     rm -rf /var/lib/apt/lists/*
 
 COPY --from=build /build/output .
